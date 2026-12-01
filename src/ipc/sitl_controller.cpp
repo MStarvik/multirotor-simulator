@@ -53,7 +53,7 @@ SitlController::SitlController(std::string vehicle_name, const MultirotorModel& 
 }
 
 std::optional<MotorCommands> SitlController::update(const runtime::ControllerInput& input) {
-  if (!client_ && !accept_client()) {
+  if (!client_ && !accept_client(wait_timeout_ms)) {
     return std::nullopt;
   }
   if (!awaiting_answer_) {
@@ -71,8 +71,14 @@ std::optional<MotorCommands> SitlController::update(const runtime::ControllerInp
   return commands;
 }
 
-bool SitlController::accept_client() {
-  if (wait_readable(listener_.fd(), wait_timeout_ms) == 0) {
+void SitlController::idle() {
+  if (!client_) {
+    [[maybe_unused]] const bool accepted = accept_client(0);
+  }
+}
+
+bool SitlController::accept_client(int timeout_ms) {
+  if (wait_readable(listener_.fd(), timeout_ms) == 0) {
     return false;
   }
   client_ = listener_.accept();

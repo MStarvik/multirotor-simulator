@@ -32,7 +32,8 @@ vehicles, only when all of their flight controllers have. A slow, paused or
 debugged flight controller therefore pauses the simulation rather than falling
 behind it. If a flight controller disconnects, the simulation holds where it is
 until one connects again, and the newcomer is sent the hello and then the current
-step. Vehicles can also be added and removed while the simulator runs (see the
+step. While the simulation is paused, a flight controller that connects is sent the
+hello straight away, and the current step once the simulation resumes. Vehicles can also be added and removed while the simulator runs (see the
 [simulator protocol](sim-protocol.md)); when a vehicle is removed, its socket
 closes, and `recv()` returns 0 as when the simulator exits.
 

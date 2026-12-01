@@ -26,9 +26,12 @@ class SitlController final : public runtime::FlightController {
   void reset() override { reset_pending_ = true; }
   void set_pilot_input(const runtime::PilotInput& input) override { pilot_ = input; }
   [[nodiscard]] std::optional<MotorCommands> update(const runtime::ControllerInput& input) override;
+  void idle() override;
+  [[nodiscard]] bool connected() const override { return static_cast<bool>(client_); }
 
  private:
-  [[nodiscard]] bool accept_client();
+  // Waits up to timeout_ms for a flight controller to connect.
+  [[nodiscard]] bool accept_client(int timeout_ms);
   [[nodiscard]] bool send_sensors(const runtime::ControllerInput& input);
   [[nodiscard]] std::optional<MotorCommands> receive_actuators();
   void disconnect(std::string_view reason);

@@ -26,7 +26,9 @@
 // simulator) as they change. The
 // simulator sends the latest of these when the subscriber's socket has room, so a
 // slow subscriber skips changes but always catches up. Any client can ask for the
-// state of the vehicles (SIM_CTL_GET_STATE), answered with SIM_VIEW_STATE.
+// state of the vehicles (SIM_CTL_GET_STATE), answered with SIM_VIEW_STATE, or for
+// everything in the simulation at once (SIM_CTL_GET_SCENE), answered with
+// SIM_VIEW_SCENE.
 //
 // Units are SI. Frames: world NED (x north, y east, z down), body FRD (x forward,
 // y right, z down). Colors are linear RGB in [0, 1].
@@ -62,6 +64,7 @@ enum sim_message_type : uint32_t {
   SIM_CTL_GET_STATE = 23,       // struct sim_header; answered with SIM_VIEW_STATE
   SIM_CTL_SET_OBSTACLE = 24,     // struct sim_ctl_set_obstacle
   SIM_CTL_REMOVE_OBSTACLE = 25,  // struct sim_ctl_remove_obstacle
+  SIM_CTL_GET_SCENE = 26,        // struct sim_header; answered with SIM_VIEW_SCENE
 
   // Simulator -> client.
   SIM_CTL_REPLY = 48,  // struct sim_ctl_reply
@@ -70,6 +73,7 @@ enum sim_message_type : uint32_t {
   SIM_VIEW_VEHICLES = 64,  // struct sim_view_vehicles, followed by its vehicles
   SIM_VIEW_STATE = 65,     // struct sim_view_state, followed by its vehicles' states
   SIM_VIEW_OBSTACLES = 66,  // struct sim_view_obstacles, followed by its obstacles
+  SIM_VIEW_SCENE = 67,      // struct sim_view_scene, followed by its vehicles and obstacles
 };
 
 struct sim_header {
@@ -224,7 +228,8 @@ struct sim_view_obstacles {
 };
 
 enum sim_view_vehicle_flags : uint32_t {
-  SIM_VIEW_WAITING = 1u << 0,  // Waiting for its flight controller to answer.
+  SIM_VIEW_WAITING = 1u << 0,    // Waiting for its flight controller to answer.
+  SIM_VIEW_CONNECTED = 1u << 1,  // Its flight controller is connected.
 };
 
 struct sim_view_vehicle_state {
@@ -250,6 +255,32 @@ struct sim_view_state {
   uint32_t count;
 };
 
+// Simulator -> client, answering SIM_CTL_GET_SCENE (header.id is the request's):
+// everything in the simulation at once. Followed by vehicle_count
+// sim_view_scene_vehicle, then obstacle_count sim_obstacle.
+struct sim_view_scene {
+  struct sim_header header;
+  uint64_t roster_version;  // As in sim_view_vehicles.
+  double time;              // Simulation time, s.
+  double real_time_factor;  // Recent simulated seconds per wall-clock second.
+  uint32_t flags;           // enum sim_view_state_flags
+  uint32_t vehicle_count;   // At most SIM_MAX_VEHICLES.
+  uint32_t obstacle_count;  // At most SIM_MAX_OBSTACLES.
+  uint32_t reserved;
+};
+
+struct sim_view_scene_vehicle {
+  char name[SIM_NAME_SIZE];
+  uint32_t rotor_count;
+  uint32_t flags;             // enum sim_view_vehicle_flags
+  double arm_length;          // From the center to each rotor, m.
+  double mass;                // kg
+  double start_position[3];   // Where it started, and where a reset puts it. World frame, m.
+  double start_yaw;           // Its heading there, rad clockwise from north.
+  double position[3];         // World frame, m.
+  double attitude[4];         // Quaternion w, x, y, z rotating body vectors into the world frame.
+};
+
 static_assert(sizeof(struct sim_header) == 16, "unexpected padding in sim_header");
 static_assert(sizeof(struct sim_viz_marker) == 48, "unexpected padding in sim_viz_marker");
 static_assert(sizeof(struct sim_viz_path) == 40, "unexpected padding in sim_viz_path");
@@ -267,3 +298,5 @@ static_assert(sizeof(struct sim_view_vehicle) == 432, "unexpected padding in sim
 static_assert(sizeof(struct sim_view_vehicles) == 32, "unexpected padding in sim_view_vehicles");
 static_assert(sizeof(struct sim_view_vehicle_state) == 64, "unexpected padding in sim_view_vehicle_state");
 static_assert(sizeof(struct sim_view_state) == 48, "unexpected padding in sim_view_state");
+static_assert(sizeof(struct sim_view_scene) == 56, "unexpected padding in sim_view_scene");
+static_assert(sizeof(struct sim_view_scene_vehicle) == 144, "unexpected padding in sim_view_scene_vehicle");

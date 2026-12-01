@@ -67,6 +67,7 @@ struct VehicleSnapshot {
   VehicleState state;
   SensorReadings sensors;
   bool waiting_for_controller = false;  // Its flight controller hasn't answered yet.
+  bool controller_connected = false;    // Always, for a built-in flight controller.
 };
 
 // What the simulation publishes after every step for observers such as the viewer.
@@ -116,7 +117,8 @@ struct CommandResult {
   std::string message;  // Explains a failure.
 };
 
-// Called on the simulation thread once a command has been applied, or has failed.
+// Called on the simulation thread once a command has been applied, or has failed,
+// and its effect published in a snapshot.
 using Completion = std::function<void(const CommandResult&)>;
 
 // Steps run in step with wall-clock time, scaled by speed (2 = twice as fast).
@@ -196,6 +198,7 @@ class SimRunner {
   std::vector<std::pair<Command, Completion>> pending_commands_;
   // Reused between steps to avoid allocating.
   std::vector<std::pair<Command, Completion>> applying_commands_;
+  std::vector<CommandResult> applied_results_;
 
   Snapshot next_snapshot_;  // Reused between steps to avoid allocating.
   TripleBuffer<Snapshot> snapshots_;

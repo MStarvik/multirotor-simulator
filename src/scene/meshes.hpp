@@ -12,6 +12,9 @@ namespace sim::scene {
 // back, so the heading is obvious from any angle.
 [[nodiscard]] render::Mesh make_multirotor_mesh(const MultirotorModel& model);
 
+// The mesh with its colors washed out to grey, for something inactive.
+[[nodiscard]] render::Mesh greyed(render::Mesh mesh);
+
 // A checkered square in the plane z = 0, centered on the origin.
 [[nodiscard]] render::Mesh make_ground_mesh(double tile_size, int tiles_per_side);
 

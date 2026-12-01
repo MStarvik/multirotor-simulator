@@ -59,6 +59,7 @@ Builds go to `build/<preset>/`. Debug builds enable the Vulkan validation layers
 ./build/release/multirotor-sim --vehicle alpha --vehicle bravo --vehicle charlie
 
 # Control a running simulator: add or remove vehicles and obstacles, pause, change speed
+./build/release/multirotor-sim-ctl status
 ./build/release/multirotor-sim-ctl spawn delta --at 0,6 --rotors 6
 ./build/release/multirotor-sim-ctl remove delta
 ./build/release/multirotor-sim-ctl obstacle wall box --at 5,0 --size 0.3,6,3
@@ -89,7 +90,8 @@ All programs take the same options; `--help` lists them. The main ones:
 Viewer keys: **W/S** climb and descend, **arrow keys** pitch and roll, **A/D**
 yaw, **Tab** follow the next vehicle, **C** change camera mode, **Space** pause,
 **R** reset, **Esc** quit. The keys fly the vehicle the camera follows, as stick
-inputs forwarded to its flight controller. The window title shows simulation time, altitude, real-time
+inputs forwarded to its flight controller. Vehicles without a flight controller
+are greyed out. The window title shows simulation time, altitude, real-time
 factor and GPU time per frame.
 
 The simulator has no flight controller of its own: every vehicle waits for one on

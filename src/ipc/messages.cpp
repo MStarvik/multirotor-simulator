@@ -1,6 +1,7 @@
 #include "ipc/messages.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <format>
 #include <stdexcept>
 
@@ -25,7 +26,19 @@ void copy(const Vec3& from, double (&to)[3]) {
   to[2] = from.z;
 }
 
+void copy(const Quat& from, double (&to)[4]) {
+  to[0] = from.w;
+  to[1] = from.x;
+  to[2] = from.y;
+  to[3] = from.z;
+}
+
 Vec3 to_vec3(const double (&v)[3]) { return {v[0], v[1], v[2]}; }
+
+std::uint32_t vehicle_flags(const runtime::VehicleSnapshot& vehicle) {
+  return (vehicle.waiting_for_controller ? SIM_VIEW_WAITING : 0u) |
+         (vehicle.controller_connected ? SIM_VIEW_CONNECTED : 0u);
+}
 
 void expect(bool condition, const char* what) {
   if (!condition) {
@@ -228,7 +241,7 @@ std::vector<std::byte> encode_state(std::uint32_t request_id, const runtime::Sna
     state.attitude[1] = vehicle.state.attitude.x;
     state.attitude[2] = vehicle.state.attitude.y;
     state.attitude[3] = vehicle.state.attitude.z;
-    state.flags = vehicle.waiting_for_controller ? SIM_VIEW_WAITING : 0u;
+    state.flags = vehicle_flags(vehicle);
     const auto state_bytes = to_bytes(state);
     bytes.insert(bytes.end(), state_bytes.begin(), state_bytes.end());
   }
@@ -257,8 +270,90 @@ bool decode_state(std::span<const std::byte> message, const std::shared_ptr<cons
     vehicle.state.position = to_vec3(state.position);
     vehicle.state.attitude = {state.attitude[0], state.attitude[1], state.attitude[2], state.attitude[3]};
     vehicle.waiting_for_controller = (state.flags & SIM_VIEW_WAITING) != 0;
+    vehicle.controller_connected = (state.flags & SIM_VIEW_CONNECTED) != 0;
   }
   return true;
+}
+
+std::vector<std::byte> encode_scene(std::uint32_t request_id, const runtime::Snapshot& snapshot) {
+  const std::size_t vehicle_count = std::min<std::size_t>(snapshot.vehicles.size(), SIM_MAX_VEHICLES);
+  const auto& obstacles = snapshot.obstacles->obstacles;
+  const std::size_t obstacle_count = std::min<std::size_t>(obstacles.size(), SIM_MAX_OBSTACLES);
+  const sim_view_scene header{
+      .header = make_header(SIM_VIEW_SCENE, request_id),
+      .roster_version = snapshot.roster->version,
+      .time = snapshot.time,
+      .real_time_factor = snapshot.real_time_factor,
+      .flags = snapshot.paused ? SIM_VIEW_PAUSED : 0u,
+      .vehicle_count = static_cast<std::uint32_t>(vehicle_count),
+      .obstacle_count = static_cast<std::uint32_t>(obstacle_count),
+      .reserved = 0,
+  };
+  std::vector<std::byte> bytes = to_bytes(header);
+  for (std::size_t i = 0; i < vehicle_count; ++i) {
+    const runtime::VehicleSpec& spec = snapshot.roster->vehicles[i];
+    const runtime::VehicleSnapshot& vehicle = snapshot.vehicles[i];
+    sim_view_scene_vehicle wire{};
+    write_name(spec.name, wire.name);
+    wire.rotor_count = static_cast<std::uint32_t>(spec.model.rotors.size());
+    wire.flags = vehicle_flags(vehicle);
+    if (!spec.model.rotors.empty()) {
+      const Vec3& rotor = spec.model.rotors.front().position;
+      wire.arm_length = std::hypot(rotor.x, rotor.y);
+    }
+    wire.mass = spec.model.body.mass;
+    copy(spec.initial_state.position, wire.start_position);
+    wire.start_yaw = to_euler(spec.initial_state.attitude).yaw;
+    copy(vehicle.state.position, wire.position);
+    copy(vehicle.state.attitude, wire.attitude);
+    const auto vehicle_bytes = to_bytes(wire);
+    bytes.insert(bytes.end(), vehicle_bytes.begin(), vehicle_bytes.end());
+  }
+  for (std::size_t i = 0; i < obstacle_count; ++i) {
+    const auto obstacle_bytes = to_bytes(encode_obstacle(obstacles[i]));
+    bytes.insert(bytes.end(), obstacle_bytes.begin(), obstacle_bytes.end());
+  }
+  return bytes;
+}
+
+Scene decode_scene(std::span<const std::byte> message) {
+  expect(message.size() >= sizeof(sim_view_scene), "a scene too short for its header");
+  const auto header = read_as<sim_view_scene>(message);
+  expect(header.vehicle_count <= SIM_MAX_VEHICLES, "a scene with too many vehicles");
+  expect(header.obstacle_count <= SIM_MAX_OBSTACLES, "a scene with too many obstacles");
+  expect(message.size() == sizeof(sim_view_scene) + header.vehicle_count * sizeof(sim_view_scene_vehicle) +
+                               header.obstacle_count * sizeof(sim_obstacle),
+         "a scene whose size doesn't match its counts");
+
+  Scene scene{
+      .time = header.time,
+      .real_time_factor = header.real_time_factor,
+      .paused = (header.flags & SIM_VIEW_PAUSED) != 0,
+      .vehicles = {},
+      .obstacles = {},
+  };
+  std::span<const std::byte> rest = message.subspan(sizeof(sim_view_scene));
+  for (std::size_t i = 0; i < header.vehicle_count; ++i) {
+    const auto wire = read_as<sim_view_scene_vehicle>(rest);
+    rest = rest.subspan(sizeof wire);
+    scene.vehicles.push_back({
+        .name = read_name(wire.name),
+        .rotor_count = wire.rotor_count,
+        .arm_length = wire.arm_length,
+        .mass = wire.mass,
+        .start_position = to_vec3(wire.start_position),
+        .start_yaw = wire.start_yaw,
+        .position = to_vec3(wire.position),
+        .attitude = {wire.attitude[0], wire.attitude[1], wire.attitude[2], wire.attitude[3]},
+        .waiting_for_controller = (wire.flags & SIM_VIEW_WAITING) != 0,
+        .controller_connected = (wire.flags & SIM_VIEW_CONNECTED) != 0,
+    });
+  }
+  for (std::size_t i = 0; i < header.obstacle_count; ++i) {
+    scene.obstacles.push_back(decode_obstacle(read_as<sim_obstacle>(rest)));
+    rest = rest.subspan(sizeof(sim_obstacle));
+  }
+  return scene;
 }
 
 }  // namespace sim::ipc

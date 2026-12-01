@@ -199,4 +199,16 @@ Mesh make_drawings_mesh(const ipc::VizScene& scene) {
   return mesh;
 }
 
+render::Mesh greyed(render::Mesh mesh) {
+  constexpr float grey = 0.85f;  // How far towards grey, from 0 (unchanged) to 1.
+  for (render::Vertex& vertex : mesh.vertices) {
+    render::Color& c = vertex.color;
+    const float luminance = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
+    for (float& channel : c) {
+      channel += grey * (luminance - channel);
+    }
+  }
+  return mesh;
+}
+
 }  // namespace sim::scene

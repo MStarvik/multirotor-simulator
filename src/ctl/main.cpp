@@ -11,6 +11,7 @@
 #include <print>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <system_error>
 #include <vector>
@@ -20,11 +21,14 @@
 
 #include <multirotor_sim/sim.h>
 
+#include "ipc/messages.hpp"
 #include "ipc/unix_socket.hpp"
 #include "runtime/options.hpp"
 
 // Sends one request to a running simulator over its simulator socket, and reports
 // the answer. Exits with failure if the simulator refuses it.
+//
+// Positions are printed as the commands take them: north, east, down, in meters.
 
 namespace {
 
@@ -33,6 +37,7 @@ using sim::ipc::UniqueFd;
 constexpr std::string_view usage = R"(Usage: {} [--instance NAME | --socket-dir DIR] COMMAND
 
 Commands:
+  status                show the time, the vehicles and the obstacles
   pause                 pause the simulation
   resume                resume it
   reset                 put every vehicle back where it started
@@ -195,6 +200,10 @@ std::vector<std::byte> make_request(std::string_view command, std::span<char* co
     no_more(0);
     return bytes(sim_ctl_pause{.header = header(SIM_CTL_PAUSE), .paused = command == "pause", .reserved = 0});
   }
+  if (command == "status") {
+    no_more(0);
+    return bytes(header(SIM_CTL_GET_SCENE));
+  }
   if (command == "reset") {
     no_more(0);
     return bytes(header(SIM_CTL_RESET));
@@ -222,6 +231,46 @@ std::vector<std::byte> make_request(std::string_view command, std::span<char* co
     return bytes(request);
   }
   throw std::invalid_argument{std::format("unknown command '{}' (see --help)", command)};
+}
+
+double degrees(double radians) { return radians * 180.0 / std::numbers::pi; }
+
+void print_scene(const sim::ipc::Scene& scene) {
+  std::vector<std::string_view> waiting_for;
+  for (const sim::ipc::SceneVehicle& vehicle : scene.vehicles) {
+    if (!vehicle.controller_connected || vehicle.waiting_for_controller) {
+      waiting_for.push_back(vehicle.name);
+    }
+  }
+  std::string state = scene.paused ? "paused" : "running";
+  if (!scene.paused && !waiting_for.empty()) {
+    state = "waiting for the flight controller of";
+    for (std::size_t i = 0; i < waiting_for.size(); ++i) {
+      state += std::format("{} {}", i == 0 ? "" : ",", waiting_for[i]);
+    }
+  }
+  std::println("Time {:.2f} s, {}", scene.time, state);
+
+  std::println("Vehicles:{}", scene.vehicles.empty() ? " none" : "");
+  for (const sim::ipc::SceneVehicle& vehicle : scene.vehicles) {
+    const sim::Vec3& p = vehicle.position;
+    std::println("  {}: {} rotors, at {:.2f},{:.2f},{:.2f}, heading {:.0f}°, {}", vehicle.name,
+                 vehicle.rotor_count, p.x, p.y, p.z, degrees(sim::to_euler(vehicle.attitude).yaw),
+                 vehicle.controller_connected ? "flight controller connected" : "no flight controller");
+  }
+
+  std::println("Obstacles:{}", scene.obstacles.empty() ? " none" : "");
+  for (const sim::runtime::Obstacle& obstacle : scene.obstacles) {
+    const sim::Vec3& p = obstacle.position;
+    const sim::Vec3& s = obstacle.size;
+    if (obstacle.shape == sim::runtime::ObstacleShape::cylinder) {
+      std::println("  {}: cylinder at {:.2f},{:.2f},{:.2f}, diameter {:.2f}, height {:.2f}", obstacle.name, p.x, p.y,
+                   p.z, s.x, s.z);
+    } else {
+      std::println("  {}: box at {:.2f},{:.2f},{:.2f}, size {:.2f},{:.2f},{:.2f}, heading {:.0f}°", obstacle.name,
+                   p.x, p.y, p.z, s.x, s.y, s.z, degrees(obstacle.yaw));
+    }
+  }
 }
 
 int run(std::span<char* const> args) {
@@ -266,12 +315,20 @@ int run(std::span<char* const> args) {
   }
 
   pollfd entry{.fd = fd.get(), .events = POLLIN, .revents = 0};
-  sim_ctl_reply reply{};
-  if (::poll(&entry, 1, reply_timeout_ms) != 1 ||
-      ::recv(fd.get(), &reply, sizeof reply, 0) != static_cast<ssize_t>(sizeof reply) ||
-      reply.header.type != SIM_CTL_REPLY) {
+  std::vector<std::byte> answer(sim::ipc::max_message_size);
+  const ssize_t length = ::poll(&entry, 1, reply_timeout_ms) == 1 ? ::recv(fd.get(), answer.data(), answer.size(), 0) : -1;
+  if (length < static_cast<ssize_t>(sizeof(sim_header))) {
     throw std::runtime_error{"the simulator didn't answer"};
   }
+  answer.resize(static_cast<std::size_t>(length));
+  if (sim::ipc::read_as<sim_header>(answer).type == SIM_VIEW_SCENE) {
+    print_scene(sim::ipc::decode_scene(answer));
+    return EXIT_SUCCESS;
+  }
+  if (answer.size() != sizeof(sim_ctl_reply) || sim::ipc::read_as<sim_header>(answer).type != SIM_CTL_REPLY) {
+    throw std::runtime_error{"the simulator sent an unexpected answer"};
+  }
+  const auto reply = sim::ipc::read_as<sim_ctl_reply>(answer);
   if (reply.status != SIM_OK) {
     std::println(stderr, "error: {}", reply.message);
     return EXIT_FAILURE;

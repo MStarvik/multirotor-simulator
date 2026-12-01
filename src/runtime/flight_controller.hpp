@@ -44,6 +44,12 @@ class FlightController {
   // same input. This is how an external flight controller holds the simulation in
   // lockstep with itself; implementations should wait briefly rather than spin.
   [[nodiscard]] virtual std::optional<MotorCommands> update(const ControllerInput& input) = 0;
+
+  // Called instead of update() while the simulation is paused, so that an external
+  // flight controller can connect meanwhile. Must not wait.
+  virtual void idle() {}
+  // Whether an external flight controller is connected. Built-in ones always are.
+  [[nodiscard]] virtual bool connected() const { return true; }
 };
 
 }  // namespace sim::runtime

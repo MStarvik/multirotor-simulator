@@ -84,6 +84,9 @@ bytes.
 | `SIM_CTL_SET_OBSTACLE` | `sim_ctl_set_obstacle` (128 bytes): a `sim_obstacle` | Adds an obstacle, or replaces the one with the same name, which is how to move one. See below. |
 | `SIM_CTL_REMOVE_OBSTACLE` | `sim_ctl_remove_obstacle` (48 bytes): `name` | Removes an obstacle |
 
+A request's effect can be seen as soon as its reply is sent: a `SIM_CTL_GET_SCENE`
+or `SIM_CTL_GET_STATE` sent after the reply arrives sees it.
+
 **Spawning.** A spawned vehicle is a symmetric frame like the simulator's own:
 `rotor_count` (even, 4 to 12), `arm_length` (m) and `mass` (kg) left at 0 take the
 simulator's values from its command line. It starts at `position` (world frame;
@@ -149,6 +152,19 @@ only), which is always answered with `SIM_VIEW_STATE`, carrying the request's
 `sim_view_vehicle_state` (64 bytes each: `position[3]`, `attitude[4]`, `flags`).
 The vehicles are in the order of the `SIM_VIEW_VEHICLES` with the same
 `roster_version`, which a subscriber always gets first. `flags` has
-`SIM_VIEW_PAUSED` for the simulation, and `SIM_VIEW_WAITING` for a vehicle whose
-flight controller hasn't answered the current step. `multirotor-sim-viewer` asks
-once per frame and shows the latest answer.
+`SIM_VIEW_PAUSED` for the simulation, and for each vehicle `SIM_VIEW_CONNECTED`
+while its flight controller is connected and `SIM_VIEW_WAITING` while it hasn't
+answered the current step. `multirotor-sim-viewer` asks once per frame and shows the
+latest answer, greying out vehicles without a flight controller.
+
+Any client can also ask for everything at once with `SIM_CTL_GET_SCENE` (header
+only), without subscribing. It is answered with `SIM_VIEW_SCENE`, carrying the
+request's `header.id`: `sim_view_scene` (56 bytes: `roster_version`, `time`,
+`real_time_factor`, `flags`, `vehicle_count`, `obstacle_count`), followed by
+`vehicle_count` `sim_view_scene_vehicle` (144 bytes each: `name`, `rotor_count`,
+`flags` as in the state, `arm_length`, `mass`, the `start_position[3]` and
+`start_yaw` a reset puts it back to, and its current `position[3]` and
+`attitude[4]`), then `obstacle_count` `sim_obstacle`. The whole answer is at most
+about 150 KB, so receive it into a buffer that large. `multirotor-sim-ctl status`
+prints it. The simulation is waiting rather than running when it isn't paused and a
+vehicle has no flight controller connected, or is waiting for its answer.

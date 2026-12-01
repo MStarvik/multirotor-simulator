@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <utility>
 
 #include "scene/meshes.hpp"
 #include "scene/transform.hpp"
@@ -13,6 +14,8 @@ namespace {
 // Indices into meshes_.
 constexpr std::size_t ground_mesh = 0;
 constexpr std::size_t obstacles_mesh = 1;
+// Then two per vehicle: as it is, and greyed out while its flight controller is
+// disconnected.
 constexpr std::size_t first_vehicle_mesh = 2;
 
 constexpr double ground_tile_size = 1.0;  // m
@@ -49,7 +52,9 @@ bool SceneView::update_meshes(const runtime::Snapshot& snapshot) {
     roster_ = snapshot.roster;
     meshes_.resize(first_vehicle_mesh);
     for (const runtime::VehicleSpec& vehicle : roster_->vehicles) {
-      meshes_.push_back(make_multirotor_mesh(vehicle.model));
+      render::Mesh mesh = make_multirotor_mesh(vehicle.model);
+      meshes_.push_back(greyed(mesh));
+      meshes_.push_back(std::move(mesh));
     }
   }
   return true;
@@ -116,10 +121,11 @@ render::FrameView SceneView::frame(const runtime::Snapshot& snapshot, std::size_
     items_.push_back({.mesh = obstacles_mesh, .model = translation({})});
   }
   // Only vehicles with meshes, in case update_vehicles() wasn't called.
-  const std::size_t vehicles = std::min(snapshot.vehicles.size(), meshes_.size() - first_vehicle_mesh);
+  const std::size_t vehicles = std::min(snapshot.vehicles.size(), (meshes_.size() - first_vehicle_mesh) / 2);
   for (std::size_t i = 0; i < vehicles; ++i) {
-    const VehicleState& state = snapshot.vehicles[i].state;
-    items_.push_back({.mesh = first_vehicle_mesh + i, .model = rigid_transform(state.position, state.attitude)});
+    const runtime::VehicleSnapshot& shown = snapshot.vehicles[i];
+    const std::size_t mesh = first_vehicle_mesh + 2 * i + (shown.controller_connected ? 1 : 0);
+    items_.push_back({.mesh = mesh, .model = rigid_transform(shown.state.position, shown.state.attitude)});
   }
   return {
       .view_projection = view_projection,

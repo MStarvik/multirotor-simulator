@@ -184,6 +184,7 @@ add_test(NAME spawn-and-remove
                   ctl() { "$tool" --socket-dir "$sockets" "$@"; }
                   sleep 0.5
                   ctl spawn alpha --at 0,5 --rotors 6 &&
+                  ctl status | grep -q "alpha: 6 rotors, at 0.00,5.00,0.00, heading 0°, no flight controller" &&
                   ! ctl spawn alpha 2>/dev/null &&
                   ctl spawn bravo --at 0,-5 && [ -S "$sockets/vehicles/bravo.sock" ] &&
                   ctl remove bravo && [ ! -e "$sockets/vehicles/bravo.sock" ] &&
@@ -191,6 +192,7 @@ add_test(NAME spawn-and-remove
                   ! ctl spawn charlie --rotors 5 2>/dev/null &&
                   ctl obstacle wall box --at 5,0 --size 0.3,6,3 --yaw 10 &&
                   ctl obstacle pole cylinder --at 3,3 --size 0.4,0,4 --color 0.8,0.2,0.2 &&
+                  ctl status | grep -q "pole: cylinder at 3.00,3.00,0.00, diameter 0.40, height 4.00" &&
                   ! ctl obstacle bad box --size -1,1,1 2>/dev/null &&
                   ctl obstacle wall box --at 6,0 --size 0.3,6,3 &&
                   ctl remove-obstacle pole && ! ctl remove-obstacle pole 2>/dev/null &&

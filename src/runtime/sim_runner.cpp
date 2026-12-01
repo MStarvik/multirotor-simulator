@@ -121,6 +121,9 @@ void SimRunner::run(std::stop_token stop, double until) {
       repace_ = true;
       publish();
       if (idle) {
+        for (Vehicle& vehicle : vehicles_) {
+          vehicle.controller->idle();
+        }
         std::this_thread::sleep_for(pause_poll_interval);
       }
       continue;
@@ -154,10 +157,18 @@ void SimRunner::apply_commands() {
     const std::lock_guard lock{commands_mutex_};
     std::swap(pending_commands_, applying_commands_);
   }
+  if (applying_commands_.empty()) {
+    return;
+  }
+  applied_results_.clear();
   for (const auto& [command, done] : applying_commands_) {
-    const CommandResult result = apply(command);
-    if (done) {
-      done(result);
+    applied_results_.push_back(apply(command));
+  }
+  // Published before answering, so that whoever gets an answer also sees its effect.
+  publish();
+  for (std::size_t i = 0; i < applying_commands_.size(); ++i) {
+    if (const Completion& done = applying_commands_[i].second) {
+      done(applied_results_[i]);
     }
   }
   applying_commands_.clear();
@@ -317,6 +328,7 @@ void SimRunner::publish() {
         .state = vehicle.state(),
         .sensors = vehicle.sensors(),
         .waiting_for_controller = waiting_for_controllers_ && !vehicles_[i].answer,
+        .controller_connected = vehicles_[i].controller->connected(),
     };
   }
   // Copy-assigned into a slot whose vector already has the capacity.

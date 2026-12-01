@@ -44,11 +44,37 @@ struct VizScene {
   std::map<std::uint32_t, VizDrawing> drawings;
 };
 
-// The largest message either end sends: a full path, or the most vehicles.
+// A vehicle as SIM_VIEW_SCENE describes it.
+struct SceneVehicle {
+  std::string name;
+  std::size_t rotor_count = 0;
+  double arm_length = 0.0;  // m
+  double mass = 0.0;        // kg
+  Vec3 start_position;      // Where a reset puts it.
+  double start_yaw = 0.0;   // rad clockwise from north.
+  Vec3 position;
+  Quat attitude;
+  bool waiting_for_controller = false;
+  bool controller_connected = false;
+};
+
+// Everything in the simulation, as SIM_VIEW_SCENE describes it.
+struct Scene {
+  double time = 0.0;
+  double real_time_factor = 0.0;
+  bool paused = false;
+  std::vector<SceneVehicle> vehicles;
+  std::vector<runtime::Obstacle> obstacles;
+};
+
+// The largest message either end sends: a full path, the most vehicles or
+// obstacles, or a scene with both.
 inline constexpr std::size_t max_message_size =
     std::max({sizeof(sim_viz_path) + SIM_VIZ_MAX_PATH_POINTS * sizeof(Float3),
               sizeof(sim_view_vehicles) + SIM_MAX_VEHICLES * sizeof(sim_view_vehicle),
-              sizeof(sim_view_obstacles) + SIM_MAX_OBSTACLES * sizeof(sim_obstacle)});
+              sizeof(sim_view_obstacles) + SIM_MAX_OBSTACLES * sizeof(sim_obstacle),
+              sizeof(sim_view_scene) + SIM_MAX_VEHICLES * sizeof(sim_view_scene_vehicle) +
+                  SIM_MAX_OBSTACLES * sizeof(sim_obstacle)});
 
 template <typename T>
 [[nodiscard]] T read_as(std::span<const std::byte> bytes) {
@@ -91,12 +117,16 @@ void write_name(std::string_view name, char (&to)[SIM_NAME_SIZE]);
 [[nodiscard]] std::shared_ptr<const runtime::Obstacles> decode_obstacles(std::span<const std::byte> message);
 
 // SIM_VIEW_STATE. Only the time, pause, real-time factor and the vehicles'
-// positions, attitudes and waiting survive the trip. Decoding leaves the
+// positions, attitudes, waiting and connection survive the trip. Decoding leaves the
 // snapshot's obstacles alone.
 [[nodiscard]] std::vector<std::byte> encode_state(std::uint32_t request_id, const runtime::Snapshot& snapshot);
 // Into a snapshot of the roster with the same version; returns false, leaving the
 // snapshot alone, if the state is for another one.
 [[nodiscard]] bool decode_state(std::span<const std::byte> message, const std::shared_ptr<const runtime::Roster>& roster,
                                 runtime::Snapshot& snapshot);
+
+// SIM_VIEW_SCENE.
+[[nodiscard]] std::vector<std::byte> encode_scene(std::uint32_t request_id, const runtime::Snapshot& snapshot);
+[[nodiscard]] Scene decode_scene(std::span<const std::byte> message);
 
 }  // namespace sim::ipc

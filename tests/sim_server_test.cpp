@@ -4,6 +4,7 @@
 //
 // Usage: sim-server-test <directory for the socket>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -16,12 +17,14 @@
 #include <stdexcept>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 #include <poll.h>
 #include <sys/socket.h>
 
 #include <multirotor_sim/sim.h>
 
+#include "ipc/messages.hpp"
 #include "ipc/sim_client.hpp"
 #include "ipc/sim_server.hpp"
 #include "ipc/unix_socket.hpp"
@@ -203,6 +206,58 @@ void test_subscriber(const std::filesystem::path& socket) {
         "a stuck subscriber doesn't hold up the others");
 }
 
+// The scene, or nullopt if none comes in time.
+std::optional<sim::ipc::Scene> get_scene(const UniqueFd& client, std::uint32_t id) {
+  send_message(client, header(SIM_CTL_GET_SCENE, id));
+  std::vector<std::byte> message(sim::ipc::max_message_size);
+  pollfd entry{.fd = client.get(), .events = POLLIN, .revents = 0};
+  if (::poll(&entry, 1, 2000) != 1) {
+    return std::nullopt;
+  }
+  const ssize_t length = ::recv(client.get(), message.data(), message.size(), 0);
+  if (length < static_cast<ssize_t>(sizeof(sim_header))) {
+    return std::nullopt;
+  }
+  message.resize(static_cast<std::size_t>(length));
+  const auto received = sim::ipc::read_as<sim_header>(message);
+  if (received.type != SIM_VIEW_SCENE || received.id != id) {
+    return std::nullopt;
+  }
+  return sim::ipc::decode_scene(message);
+}
+
+void test_scene(const std::filesystem::path& socket) {
+  const UniqueFd client = connect_to(socket);
+
+  // Answered requests are seen in the scene straight away.
+  sim_ctl_set_obstacle obstacle{.header = header(SIM_CTL_SET_OBSTACLE, 40), .obstacle = {}};
+  std::memcpy(obstacle.obstacle.name, "post", 4);
+  obstacle.obstacle.shape = SIM_OBSTACLE_CYLINDER;
+  obstacle.obstacle.position[0] = 2.0;
+  obstacle.obstacle.size[0] = 0.2;
+  obstacle.obstacle.size[2] = 3.0;
+  send_message(client, obstacle);
+  check(receive_reply(client).status == SIM_OK, "an obstacle is added");
+
+  const std::optional<sim::ipc::Scene> scene = get_scene(client, 41);
+  check(scene.has_value(), "the scene is answered with the request's id");
+  if (!scene) {
+    return;
+  }
+  check(scene->vehicles.size() == 1 && scene->vehicles[0].name == "alpha", "the scene has the vehicles");
+  if (!scene->vehicles.empty()) {
+    const sim::ipc::SceneVehicle& alpha = scene->vehicles[0];
+    check(alpha.rotor_count == 4 && alpha.mass > 0.0 && alpha.arm_length > 0.0, "the scene has the vehicles' frames");
+    check(alpha.controller_connected, "a built-in flight controller is always connected");
+  }
+  const auto post = std::ranges::find(scene->obstacles, "post", &sim::runtime::Obstacle::name);
+  check(post != scene->obstacles.end(), "the scene has an obstacle as soon as its request is answered");
+  if (post != scene->obstacles.end()) {
+    check(post->shape == sim::runtime::ObstacleShape::cylinder && post->position.x == 2.0 && post->size.z == 3.0,
+          "the scene has the obstacles' shapes, positions and sizes");
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -220,6 +275,7 @@ int main(int argc, char** argv) {
     const std::jthread simulation{[&runner](std::stop_token stop) { runner.run(stop); }};
     test_drawings(server, socket);
     test_subscriber(socket);
+    test_scene(socket);
     test_requests(socket);
   }
   check(runner.latest().paused, "the simulation was paused");

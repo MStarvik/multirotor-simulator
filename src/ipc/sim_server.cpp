@@ -309,6 +309,13 @@ void SimServer::handle_request(Client& client, std::uint32_t type, std::span<con
         }
       }
       break;
+    case SIM_CTL_GET_SCENE:
+      if (expect_size(sizeof(sim_header)) && !client.blocked && client.fd) {
+        // Dropped if there's no room, which only happens to a subscriber that
+        // doesn't keep up.
+        [[maybe_unused]] const bool sent = send_to(client, encode_scene(header.id, snapshots_.latest()));
+      }
+      break;
     default:
       reject(std::format("unknown message type {}", type));
       break;
