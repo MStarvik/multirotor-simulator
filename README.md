@@ -165,6 +165,35 @@ shown, such as in this README. The animation above was made with:
     --output docs/media/circle.avif
 ```
 
+### Controlling simulators from a language model
+
+`multirotor-sim-mcp` is an MCP server (Model Context Protocol, over stdio) that
+lets a model control the simulators running on this machine. Register it with an
+MCP client, for example Claude Code:
+
+```sh
+claude mcp add multirotor-sim -- "$PWD/build/release/multirotor-sim-mcp"
+```
+
+Its tools are kept small and flat, so that small local models can use them too:
+
+| Tool | Does |
+|---|---|
+| `list_instances` | Lists the running simulators |
+| `status` | Shows a simulator's time, state, vehicles and obstacles |
+| `play`, `pause`, `reset` | As in the viewer |
+| `spawn_vehicle`, `remove_vehicle` | Adds or removes a vehicle |
+| `add_box`, `add_cylinder`, `remove_obstacle` | Adds, moves or removes an obstacle |
+
+Every tool but `list_instances` takes an optional `instance`, which can be left out
+while only one simulator runs. Positions are north, east and altitude (up, not
+NED's down) in meters, and headings are degrees clockwise from north. A spawned
+vehicle holds the simulation until a flight controller connects to it, which the
+tools can't start: `spawn_vehicle` answers with the vehicle's SITL socket to
+connect one to, and `status` gives it for every vehicle still without one.
+`--socket-root DIR` looks for simulators
+somewhere other than `$XDG_RUNTIME_DIR/multirotor-sim`.
+
 ## Structure
 
 | Directory | Contents |
@@ -176,6 +205,7 @@ shown, such as in this README. The animation above was made with:
 | `src/app` | Sets up the vehicles and their flight controllers from the options, for all programs |
 | `src/scene` | What is drawn for a snapshot, shared by the viewer and the recorder |
 | `src/platform`, `src/render` | Wayland window; Vulkan rendering to a window or offscreen |
+| `src/mcp` | The MCP server's JSON-RPC, tools and connections to the simulators |
 | `src/simulator`, `src/viewer`, `src/pilot`, `src/recorder`, `src/ctl` | The programs |
 | `protocol/multirotor_sim` | C headers defining both socket protocols, for clients to include |
 | `examples`, `tests` | Example SITL client; tests run by `ctest` |

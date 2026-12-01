@@ -1,0 +1,713 @@
+#include "mcp/tools.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <charconv>
+#include <cmath>
+#include <cstdint>
+#include <format>
+#include <numbers>
+#include <optional>
+#include <span>
+#include <utility>
+
+#include <multirotor_sim/sim.h>
+
+#include "ipc/messages.hpp"
+#include "runtime/sim_runner.hpp"
+#include "sim/math.hpp"
+
+namespace sim::mcp {
+namespace {
+
+// -----------------------------------------------------------------------------
+// Arguments
+// -----------------------------------------------------------------------------
+
+enum class Type { string, number, integer };
+
+struct Parameter {
+  std::string_view name;
+  Type type;
+  std::string_view description;  // Empty for none.
+  bool required = false;
+};
+
+constexpr Parameter instance_parameter{"instance", Type::string, "Simulator name; omit if only one runs"};
+
+Json make_schema(std::span<const Parameter> parameters) {
+  Json::Object properties;
+  Json::Array required;
+  for (const Parameter& parameter : parameters) {
+    Json::Object property{
+        {"type", parameter.type == Type::string ? "string" : parameter.type == Type::number ? "number" : "integer"}};
+    if (!parameter.description.empty()) {
+      property.emplace_back("description", parameter.description);
+    }
+    properties.emplace_back(std::string{parameter.name}, std::move(property));
+    if (parameter.required) {
+      required.emplace_back(parameter.name);
+    }
+  }
+  Json::Object schema{{"type", "object"}, {"properties", std::move(properties)}};
+  if (!required.empty()) {
+    schema.emplace_back("required", std::move(required));
+  }
+  schema.emplace_back("additionalProperties", false);
+  return schema;
+}
+
+std::string join(const std::vector<std::string>& names) {
+  std::string joined;
+  for (const std::string& name : names) {
+    joined += joined.empty() ? name : ", " + name;
+  }
+  return joined;
+}
+
+// A tool's arguments, checked against its parameters. Forgiving where a small model
+// is likely to slip but the meaning is clear: null for a missing argument, numbers
+// as strings, and names as numbers.
+class Arguments {
+ public:
+  Arguments(const Json& arguments, std::span<const Parameter> parameters) : parameters_{parameters} {
+    if (arguments.is_null()) {
+      return;
+    }
+    if (!arguments.is_object()) {
+      throw ToolError{"The arguments must be an object."};
+    }
+    for (const auto& [name, value] : arguments.as_object()) {
+      if (std::ranges::find(parameters, name, &Parameter::name) == parameters.end()) {
+        std::vector<std::string> names;
+        for (const Parameter& parameter : parameters) {
+          names.emplace_back(parameter.name);
+        }
+        throw ToolError{names.empty() ? std::format("Unknown argument {}. This tool takes no arguments.", name)
+                                      : std::format("Unknown argument {}. Arguments: {}.", name, join(names))};
+      }
+      if (!value.is_null()) {
+        values_.emplace_back(name, value);
+      }
+    }
+    for (const Parameter& parameter : parameters) {
+      if (parameter.required && find(parameter.name) == nullptr) {
+        throw ToolError{std::format("Missing argument {}.", parameter.name)};
+      }
+    }
+  }
+
+  [[nodiscard]] std::optional<std::string> string(std::string_view name) const {
+    const Json* value = find(name);
+    if (value == nullptr) {
+      return std::nullopt;
+    }
+    if (value->is_string()) {
+      return value->as_string();
+    }
+    if (value->is_number() && value->as_number() == std::trunc(value->as_number())) {
+      return std::format("{}", static_cast<long long>(value->as_number()));  // A vehicle named 0.
+    }
+    throw ToolError{std::format("{} must be a string.", name)};
+  }
+
+  [[nodiscard]] std::optional<double> number(std::string_view name) const {
+    const Json* value = find(name);
+    if (value == nullptr) {
+      return std::nullopt;
+    }
+    double number = 0.0;
+    if (value->is_number()) {
+      number = value->as_number();
+    } else if (value->is_string()) {
+      const std::string& text = value->as_string();
+      const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), number);
+      if (error != std::errc{} || end != text.data() + text.size()) {
+        throw ToolError{std::format("{} must be a number.", name)};
+      }
+    } else {
+      throw ToolError{std::format("{} must be a number.", name)};
+    }
+    if (!std::isfinite(number)) {
+      throw ToolError{std::format("{} must be a finite number.", name)};
+    }
+    const auto parameter = std::ranges::find(parameters_, name, &Parameter::name);
+    if (parameter != parameters_.end() && parameter->type == Type::integer && number != std::trunc(number)) {
+      throw ToolError{std::format("{} must be a whole number.", name)};
+    }
+    return number;
+  }
+
+  // For required arguments, which the constructor checked are there.
+  [[nodiscard]] std::string required_string(std::string_view name) const { return *string(name); }
+  [[nodiscard]] double required_number(std::string_view name) const { return *number(name); }
+
+  [[nodiscard]] double positive(std::string_view name) const {
+    const double value = required_number(name);
+    if (value <= 0.0) {
+      throw ToolError{std::format("{} must be more than 0.", name)};
+    }
+    return value;
+  }
+
+  [[nodiscard]] std::optional<double> altitude() const {
+    const std::optional<double> value = number("altitude");
+    if (value && *value < 0.0) {
+      throw ToolError{"altitude must be 0 or more."};
+    }
+    return value;
+  }
+
+  // A vehicle's or obstacle's name, checked as the simulator would.
+  [[nodiscard]] std::string name() const {
+    std::string value = required_string("name");
+    if (!runtime::is_valid_name(value)) {
+      throw ToolError{std::format("Invalid name {}. Use up to {} letters, digits, -, _ and ., not starting with .",
+                                  value, runtime::max_name_length)};
+    }
+    return value;
+  }
+
+ private:
+  [[nodiscard]] const Json* find(std::string_view name) const {
+    const auto value = std::ranges::find(values_, name, &std::pair<std::string, Json>::first);
+    return value != values_.end() ? &value->second : nullptr;
+  }
+
+  std::span<const Parameter> parameters_;
+  std::vector<std::pair<std::string, Json>> values_;
+};
+
+// -----------------------------------------------------------------------------
+// Units and colors
+// -----------------------------------------------------------------------------
+
+double round_to(double value, double step) {
+  const double rounded = std::round(value / step) * step;
+  return rounded == 0.0 ? 0.0 : rounded;  // Not -0.
+}
+
+double meters(double value) { return round_to(value, 0.01); }
+
+double to_radians(double degrees) { return degrees * std::numbers::pi / 180.0; }
+
+// Whole degrees in [0, 360).
+double to_heading(double radians) {
+  const double degrees = std::round(radians * 180.0 / std::numbers::pi);
+  const double heading = std::fmod(std::fmod(degrees, 360.0) + 360.0, 360.0);
+  return heading == 0.0 ? 0.0 : heading;
+}
+
+struct NamedColor {
+  std::string_view name;
+  std::array<std::uint8_t, 3> srgb;
+};
+
+// Chosen to read well in the viewer. Gray is the simulator's default obstacle color.
+constexpr std::array named_colors{
+    NamedColor{"red", {210, 60, 60}},     NamedColor{"orange", {240, 140, 40}},
+    NamedColor{"yellow", {240, 210, 60}}, NamedColor{"green", {60, 180, 75}},
+    NamedColor{"blue", {60, 120, 210}},   NamedColor{"purple", {140, 80, 200}},
+    NamedColor{"brown", {140, 90, 50}},   NamedColor{"white", {240, 240, 240}},
+    NamedColor{"gray", {196, 196, 200}},  NamedColor{"black", {40, 40, 40}},
+};
+constexpr std::string_view default_color = "gray";
+
+float to_linear(std::uint8_t srgb) {
+  const double c = srgb / 255.0;
+  return static_cast<float>(c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4));
+}
+
+std::uint8_t to_srgb(float linear) {
+  const double c = std::clamp(static_cast<double>(linear), 0.0, 1.0);
+  const double srgb = c <= 0.0031308 ? c * 12.92 : 1.055 * std::pow(c, 1.0 / 2.4) - 0.055;
+  return static_cast<std::uint8_t>(std::lround(srgb * 255.0));
+}
+
+std::string lowercase(std::string_view text) {
+  std::string lower{text};
+  for (char& c : lower) {
+    if (c >= 'A' && c <= 'Z') {
+      c = static_cast<char>(c - 'A' + 'a');
+    }
+  }
+  return lower;
+}
+
+// A color name or #rrggbb, as linear RGB.
+std::array<float, 3> parse_color(std::string_view text) {
+  std::string color = lowercase(text);
+  if (color == "grey") {
+    color = "gray";
+  }
+  for (const NamedColor& named : named_colors) {
+    if (named.name == color) {
+      return {to_linear(named.srgb[0]), to_linear(named.srgb[1]), to_linear(named.srgb[2])};
+    }
+  }
+  std::string_view hex = color;
+  if (hex.starts_with('#')) {
+    hex.remove_prefix(1);
+  }
+  std::array<float, 3> linear{};
+  bool valid = hex.size() == 6;
+  for (std::size_t i = 0; valid && i < 3; ++i) {
+    std::uint8_t channel = 0;
+    const char* first = hex.data() + 2 * i;
+    const auto [end, error] = std::from_chars(first, first + 2, channel, 16);
+    valid = error == std::errc{} && end == first + 2;
+    linear[i] = to_linear(channel);
+  }
+  if (!valid) {
+    std::vector<std::string> names;
+    for (const NamedColor& named : named_colors) {
+      names.emplace_back(named.name);
+    }
+    throw ToolError{std::format("Unknown color {}. Use #rrggbb or one of: {}.", text, join(names))};
+  }
+  return linear;
+}
+
+// The color's name if it has one, or else #rrggbb.
+std::string color_name(const std::array<float, 3>& linear) {
+  const std::array srgb{to_srgb(linear[0]), to_srgb(linear[1]), to_srgb(linear[2])};
+  for (const NamedColor& named : named_colors) {
+    if (named.srgb == srgb) {
+      return std::string{named.name};
+    }
+  }
+  return std::format("#{:02x}{:02x}{:02x}", srgb[0], srgb[1], srgb[2]);
+}
+
+// -----------------------------------------------------------------------------
+// The scene
+// -----------------------------------------------------------------------------
+
+// Vehicles holding the simulation, because they have no flight controller or it
+// hasn't answered.
+std::vector<std::string> waiting_for(const ipc::Scene& scene) {
+  std::vector<std::string> names;
+  for (const ipc::SceneVehicle& vehicle : scene.vehicles) {
+    if (!vehicle.controller_connected || vehicle.waiting_for_controller) {
+      names.push_back(vehicle.name);
+    }
+  }
+  return names;
+}
+
+// Empty if nothing holds the simulation.
+std::string waiting_note(const ipc::Scene& scene) {
+  const std::vector<std::string> names = waiting_for(scene);
+  return names.empty() ? std::string{}
+                       : std::format("\nThe simulation waits until these vehicles have a flight controller: {}.",
+                                     join(names));
+}
+
+// A vehicle without a flight controller also says where one connects.
+Json describe_vehicle(const ipc::SceneVehicle& vehicle, const std::filesystem::path& socket) {
+  Json::Object description{
+      {"name", vehicle.name},
+      {"north", meters(vehicle.position.x)},
+      {"east", meters(vehicle.position.y)},
+      {"altitude", meters(-vehicle.position.z)},
+      {"heading", to_heading(to_euler(vehicle.attitude).yaw)},
+      {"rotors", vehicle.rotor_count},
+      {"controller", vehicle.controller_connected},
+  };
+  if (!vehicle.controller_connected) {
+    description.emplace_back("sitl_socket", socket.native());
+  }
+  return description;
+}
+
+Json describe_obstacle(const runtime::Obstacle& obstacle) {
+  Json::Object description{
+      {"name", obstacle.name},
+      {"shape", obstacle.shape == runtime::ObstacleShape::cylinder ? "cylinder" : "box"},
+      {"north", meters(obstacle.position.x)},
+      {"east", meters(obstacle.position.y)},
+      {"altitude", meters(-obstacle.position.z)},
+  };
+  if (obstacle.shape == runtime::ObstacleShape::cylinder) {
+    description.emplace_back("diameter", meters(obstacle.size.x));
+    description.emplace_back("height", meters(obstacle.size.z));
+  } else {
+    description.emplace_back("length", meters(obstacle.size.x));
+    description.emplace_back("width", meters(obstacle.size.y));
+    description.emplace_back("height", meters(obstacle.size.z));
+    description.emplace_back("heading", to_heading(obstacle.yaw));
+  }
+  description.emplace_back("color", color_name(obstacle.color));
+  return description;
+}
+
+std::string state_of(const ipc::Scene& scene) {
+  if (scene.paused) {
+    return "paused";
+  }
+  return waiting_for(scene).empty() ? "running" : "waiting";
+}
+
+Json describe_scene(const Simulators& simulators, const std::string& instance, const ipc::Scene& scene) {
+  Json::Object description{
+      {"instance", instance},
+      {"time", round_to(scene.time, 0.01)},
+      {"state", state_of(scene)},
+  };
+  if (const std::vector<std::string> names = waiting_for(scene); !names.empty()) {
+    Json::Array waiting;
+    for (const std::string& name : names) {
+      waiting.emplace_back(name);
+    }
+    description.emplace_back("waiting_for", std::move(waiting));
+  }
+  Json::Array vehicles;
+  for (const ipc::SceneVehicle& vehicle : scene.vehicles) {
+    vehicles.push_back(describe_vehicle(vehicle, simulators.vehicle_socket(instance, vehicle.name)));
+  }
+  Json::Array obstacles;
+  for (const runtime::Obstacle& obstacle : scene.obstacles) {
+    obstacles.push_back(describe_obstacle(obstacle));
+  }
+  description.emplace_back("vehicles", std::move(vehicles));
+  description.emplace_back("obstacles", std::move(obstacles));
+  return description;
+}
+
+std::string vehicle_names(const ipc::Scene& scene) {
+  std::vector<std::string> names;
+  for (const ipc::SceneVehicle& vehicle : scene.vehicles) {
+    names.push_back(vehicle.name);
+  }
+  return names.empty() ? "There are no vehicles." : std::format("Vehicles: {}.", join(names));
+}
+
+std::string obstacle_names(const ipc::Scene& scene) {
+  std::vector<std::string> names;
+  for (const runtime::Obstacle& obstacle : scene.obstacles) {
+    names.push_back(obstacle.name);
+  }
+  return names.empty() ? "There are no obstacles." : std::format("Obstacles: {}.", join(names));
+}
+
+// -----------------------------------------------------------------------------
+// Requests
+// -----------------------------------------------------------------------------
+
+// Sends a request; throws ToolError with the simulator's reason if it is refused.
+void request(Simulator& simulator, std::span<const std::byte> message) {
+  const sim_ctl_reply reply = simulator.request(message);
+  if (reply.status != SIM_OK) {
+    std::string reason{reply.message};
+    if (!reason.empty()) {
+      reason.front() = static_cast<char>(std::toupper(static_cast<unsigned char>(reason.front())));
+    }
+    throw ToolError{reason.empty() ? std::string{"The simulator refused."} : reason + "."};
+  }
+}
+
+void set_paused(Simulator& simulator, bool paused) {
+  request(simulator, ipc::to_bytes(sim_ctl_pause{
+                         .header = ipc::make_header(SIM_CTL_PAUSE), .paused = paused ? 1u : 0u, .reserved = 0}));
+}
+
+// Throws ToolError if a vehicle or obstacle isn't there, listing those that are.
+void remove(Simulator& simulator, bool vehicle, const std::string& name) {
+  sim_ctl_remove_vehicle message{.header = ipc::make_header(vehicle ? SIM_CTL_REMOVE_VEHICLE : SIM_CTL_REMOVE_OBSTACLE),
+                                 .name = {}};
+  static_assert(sizeof(sim_ctl_remove_vehicle) == sizeof(sim_ctl_remove_obstacle));
+  ipc::write_name(name, message.name);
+  const sim_ctl_reply reply = simulator.request(ipc::to_bytes(message));
+  if (reply.status == SIM_NOT_FOUND) {
+    const ipc::Scene scene = simulator.scene();
+    throw ToolError{vehicle ? std::format("No vehicle named {}. {}", name, vehicle_names(scene))
+                            : std::format("No obstacle named {}. {}", name, obstacle_names(scene))};
+  }
+  if (reply.status != SIM_OK) {
+    throw ToolError{std::format("The simulator refused: {}.", reply.message)};
+  }
+}
+
+// What add_box and add_cylinder may leave out. When replacing an obstacle, what is
+// left out stays as it was.
+struct OptionalObstacleFields {
+  std::optional<double> altitude;
+  std::optional<double> heading;  // Degrees.
+  std::optional<std::array<float, 3>> color;
+
+  explicit OptionalObstacleFields(const Arguments& arguments)
+      : altitude{arguments.altitude()},
+        heading{arguments.number("heading")},
+        color{arguments.string("color").transform([](const std::string& c) { return parse_color(c); })} {}
+};
+
+// Adds or replaces an obstacle, and says which.
+std::string set_obstacle(Simulator& simulator, runtime::Obstacle obstacle, const OptionalObstacleFields& optional) {
+  const ipc::Scene before = simulator.scene();
+  const auto existing = std::ranges::find(before.obstacles, obstacle.name, &runtime::Obstacle::name);
+  const bool exists = existing != before.obstacles.end();
+  obstacle.position.z = optional.altitude ? -*optional.altitude : exists ? existing->position.z : 0.0;
+  obstacle.yaw = optional.heading ? to_radians(*optional.heading) : exists ? existing->yaw : 0.0;
+  obstacle.color = optional.color ? *optional.color : exists ? existing->color : parse_color(default_color);
+  request(simulator, ipc::to_bytes(sim_ctl_set_obstacle{.header = ipc::make_header(SIM_CTL_SET_OBSTACLE),
+                                                         .obstacle = ipc::encode_obstacle(obstacle)}));
+  const std::string_view shape = obstacle.shape == runtime::ObstacleShape::cylinder ? "cylinder" : "box";
+  return std::format("{} {} {} at north {}, east {}, altitude {}.", exists ? "Replaced" : "Added", shape,
+                     obstacle.name, meters(obstacle.position.x), meters(obstacle.position.y),
+                     meters(-obstacle.position.z));
+}
+
+// -----------------------------------------------------------------------------
+// The tools
+// -----------------------------------------------------------------------------
+
+constexpr std::array instance_only{instance_parameter};
+
+constexpr std::array spawn_parameters{
+    Parameter{"name", Type::string, "Unique; letters, digits, - _ .", true},
+    Parameter{"north", Type::number, "m", true},
+    Parameter{"east", Type::number, "m", true},
+    Parameter{"altitude", Type::number, "m above ground; default 0"},
+    Parameter{"heading", Type::number, "Degrees clockwise from north; default 0"},
+    Parameter{"rotors", Type::integer, "Even, 4 to 12; default from the simulator"},
+    instance_parameter,
+};
+
+constexpr std::array name_parameters{
+    Parameter{"name", Type::string, "", true},
+    instance_parameter,
+};
+
+constexpr Parameter color_parameter{"color", Type::string, "Name like red, or #rrggbb; default gray"};
+constexpr Parameter base_altitude_parameter{"altitude", Type::number, "m, of its base; default 0"};
+// The optional parameters keep their values when an obstacle is moved, which the
+// descriptions' defaults don't say, to keep them short; "move" implies it.
+
+constexpr std::array box_parameters{
+    Parameter{"name", Type::string, "Unique among obstacles", true},
+    Parameter{"north", Type::number, "m, of its center", true},
+    Parameter{"east", Type::number, "m, of its center", true},
+    Parameter{"length", Type::number, "m, along its heading", true},
+    Parameter{"width", Type::number, "m", true},
+    Parameter{"height", Type::number, "m", true},
+    Parameter{"heading", Type::number, "Degrees clockwise from north; default 0"},
+    base_altitude_parameter,
+    color_parameter,
+    instance_parameter,
+};
+
+constexpr std::array cylinder_parameters{
+    Parameter{"name", Type::string, "Unique among obstacles", true},
+    Parameter{"north", Type::number, "m, of its center", true},
+    Parameter{"east", Type::number, "m, of its center", true},
+    Parameter{"diameter", Type::number, "m", true},
+    Parameter{"height", Type::number, "m", true},
+    base_altitude_parameter,
+    color_parameter,
+    instance_parameter,
+};
+
+}  // namespace
+
+std::vector<Tool> make_tools(const Simulators& simulators) {
+  // Each tool checks its arguments before connecting, so that a mistake is reported
+  // as such even when no simulator is running.
+  const auto connect = [simulators](const Arguments& arguments) {
+    return simulators.connect(arguments.string("instance"));
+  };
+
+  std::vector<Tool> tools;
+  tools.push_back({
+      .name = "list_instances",
+      .description = "List running simulators.",
+      .input_schema = make_schema({}),
+      .call =
+          [simulators](const Json& json) {
+            const Arguments arguments{json, {}};
+            Json::Array instances;
+            for (const std::string& instance : simulators.running()) {
+              try {
+                Simulator simulator = simulators.connect(instance);
+                const ipc::Scene scene = simulator.scene();
+                instances.push_back(Json::Object{
+                    {"instance", instance},
+                    {"state", state_of(scene)},
+                    {"time", round_to(scene.time, 0.01)},
+                    {"vehicles", scene.vehicles.size()},
+                    {"obstacles", scene.obstacles.size()},
+                });
+              } catch (const ToolError&) {
+                // It stopped meanwhile.
+              }
+            }
+            return instances.empty() ? std::string{"No simulator is running."} : Json{std::move(instances)}.dump();
+          },
+  });
+
+  tools.push_back({
+      .name = "status",
+      .description = "Show a simulator's time, state, vehicles and obstacles.",
+      .input_schema = make_schema(instance_only),
+      .call =
+          [connect, simulators](const Json& json) {
+            const Arguments arguments{json, instance_only};
+            Simulator simulator = connect(arguments);
+            return describe_scene(simulators, simulator.instance(), simulator.scene()).dump();
+          },
+  });
+
+  tools.push_back({
+      .name = "play",
+      .description = "Run the simulation.",
+      .input_schema = make_schema(instance_only),
+      .call =
+          [connect](const Json& json) {
+            const Arguments arguments{json, instance_only};
+            Simulator simulator = connect(arguments);
+            set_paused(simulator, false);
+            return "Playing." + waiting_note(simulator.scene());
+          },
+  });
+
+  tools.push_back({
+      .name = "pause",
+      .description = "Pause the simulation.",
+      .input_schema = make_schema(instance_only),
+      .call =
+          [connect](const Json& json) {
+            const Arguments arguments{json, instance_only};
+            Simulator simulator = connect(arguments);
+            set_paused(simulator, true);
+            return std::format("Paused at {} s.", round_to(simulator.scene().time, 0.01));
+          },
+  });
+
+  tools.push_back({
+      .name = "reset",
+      .description = "Move every vehicle back to its start and set time to 0. Vehicles and obstacles are kept.",
+      .input_schema = make_schema(instance_only),
+      .call =
+          [connect](const Json& json) {
+            const Arguments arguments{json, instance_only};
+            Simulator simulator = connect(arguments);
+            request(simulator, ipc::to_bytes(ipc::make_header(SIM_CTL_RESET)));
+            return "Reset. Every vehicle is back at its start, and time is 0." + waiting_note(simulator.scene());
+          },
+  });
+
+  tools.push_back({
+      .name = "spawn_vehicle",
+      .description = "Add a vehicle and return its SITL socket. The simulation waits until a flight controller "
+                     "connects to it.",
+      .input_schema = make_schema(spawn_parameters),
+      .call =
+          [connect, simulators](const Json& json) {
+            const Arguments arguments{json, spawn_parameters};
+            const std::string name = arguments.name();
+            const double north = arguments.required_number("north");
+            const double east = arguments.required_number("east");
+            const double altitude = arguments.altitude().value_or(0.0);
+            const double heading = arguments.number("heading").value_or(0.0);
+            const double rotors = arguments.number("rotors").value_or(0.0);
+            if (rotors != 0.0 && (rotors < 4.0 || rotors > SIM_MAX_ROTORS || std::fmod(rotors, 2.0) != 0.0)) {
+              throw ToolError{std::format("rotors must be even, from 4 to {}.", SIM_MAX_ROTORS)};
+            }
+
+            Simulator simulator = connect(arguments);
+            sim_ctl_spawn_vehicle message{};
+            message.header = ipc::make_header(SIM_CTL_SPAWN_VEHICLE);
+            ipc::write_name(name, message.name);
+            message.rotor_count = static_cast<std::uint32_t>(rotors);
+            message.position[0] = north;
+            message.position[1] = east;
+            message.position[2] = -altitude;
+            message.yaw = to_radians(heading);
+            const sim_ctl_reply reply = simulator.request(ipc::to_bytes(message));
+            if (reply.status == SIM_EXISTS) {
+              throw ToolError{
+                  std::format("A vehicle named {} exists already. {}", name, vehicle_names(simulator.scene()))};
+            }
+            if (reply.status != SIM_OK) {
+              throw ToolError{std::format("The simulator refused: {}.", reply.message)};
+            }
+            return std::format(
+                "Spawned {} at north {}, east {}, altitude {}, heading {}.\n"
+                "Its SITL socket is {}\n"
+                "The simulation waits until a flight controller connects there.",
+                name, meters(north), meters(east), meters(altitude), to_heading(to_radians(heading)),
+                simulators.vehicle_socket(simulator.instance(), name).native());
+          },
+  });
+
+  tools.push_back({
+      .name = "remove_vehicle",
+      .description = "Remove a vehicle.",
+      .input_schema = make_schema(name_parameters),
+      .call =
+          [connect](const Json& json) {
+            const Arguments arguments{json, name_parameters};
+            const std::string name = arguments.required_string("name");
+            Simulator simulator = connect(arguments);
+            remove(simulator, true, name);
+            return std::format("Removed vehicle {}.", name);
+          },
+  });
+
+  tools.push_back({
+      .name = "add_box",
+      .description = "Add a box obstacle, or move the one with this name.",
+      .input_schema = make_schema(box_parameters),
+      .call =
+          [connect](const Json& json) {
+            const Arguments arguments{json, box_parameters};
+            const runtime::Obstacle obstacle{
+                .name = arguments.name(),
+                .shape = runtime::ObstacleShape::box,
+                .position = {arguments.required_number("north"), arguments.required_number("east"), 0.0},
+                .size = {arguments.positive("length"), arguments.positive("width"), arguments.positive("height")},
+            };
+            const OptionalObstacleFields optional{arguments};
+            Simulator simulator = connect(arguments);
+            return set_obstacle(simulator, obstacle, optional);
+          },
+  });
+
+  tools.push_back({
+      .name = "add_cylinder",
+      .description = "Add an upright cylinder obstacle, or move the one with this name.",
+      .input_schema = make_schema(cylinder_parameters),
+      .call =
+          [connect](const Json& json) {
+            const Arguments arguments{json, cylinder_parameters};
+            const double diameter = arguments.positive("diameter");
+            const runtime::Obstacle obstacle{
+                .name = arguments.name(),
+                .shape = runtime::ObstacleShape::cylinder,
+                .position = {arguments.required_number("north"), arguments.required_number("east"), 0.0},
+                .size = {diameter, diameter, arguments.positive("height")},
+            };
+            const OptionalObstacleFields optional{arguments};
+            Simulator simulator = connect(arguments);
+            return set_obstacle(simulator, obstacle, optional);
+          },
+  });
+
+  tools.push_back({
+      .name = "remove_obstacle",
+      .description = "Remove an obstacle.",
+      .input_schema = make_schema(name_parameters),
+      .call =
+          [connect](const Json& json) {
+            const Arguments arguments{json, name_parameters};
+            const std::string name = arguments.required_string("name");
+            Simulator simulator = connect(arguments);
+            remove(simulator, false, name);
+            return std::format("Removed obstacle {}.", name);
+          },
+  });
+
+  return tools;
+}
+
+}  // namespace sim::mcp

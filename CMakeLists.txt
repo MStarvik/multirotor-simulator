@@ -132,6 +132,22 @@ add_executable(multirotor-sim-ctl src/ctl/main.cpp)
 target_link_libraries(multirotor-sim-ctl PRIVATE sim_build_options sim_ipc)
 
 # -----------------------------------------------------------------------------
+# MCP server: lets a model control the running simulators
+# -----------------------------------------------------------------------------
+
+add_library(sim_mcp STATIC
+  src/mcp/json.cpp
+  src/mcp/server.cpp
+  src/mcp/simulators.cpp
+  src/mcp/tools.cpp)
+target_link_libraries(sim_mcp
+  PUBLIC sim_ipc
+  PRIVATE sim_build_options)
+
+add_executable(multirotor-sim-mcp src/mcp/main.cpp)
+target_link_libraries(multirotor-sim-mcp PRIVATE sim_build_options sim_mcp)
+
+# -----------------------------------------------------------------------------
 # Example SITL flight controller, in C
 # -----------------------------------------------------------------------------
 
@@ -152,6 +168,9 @@ add_test(NAME sensors COMMAND sensor-test)
 add_executable(sim-server-test tests/sim_server_test.cpp)
 target_link_libraries(sim-server-test PRIVATE sim_build_options sim_ipc)
 add_test(NAME sim-server COMMAND sim-server-test ${test_sockets}/sim-server)
+add_executable(mcp-test tests/mcp_test.cpp)
+target_link_libraries(mcp-test PRIVATE sim_build_options sim_mcp)
+add_test(NAME mcp COMMAND mcp-test ${test_sockets}/mcp)
 # The pilot flies the demo flight in an unpaced simulator, and both fail if the state
 # diverges. The rest of the arguments go to both. A simulator whose pilot has failed
 # would wait for it forever, so it is stopped.
