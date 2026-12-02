@@ -26,7 +26,8 @@ Clang 19+), and the development packages for Vulkan 1.4 (headers, loader, `glslc
 Wayland (`wayland-client`, `wayland-scanner`, `wayland-protocols`) and
 `xkbcommon`. The viewer needs a Wayland compositor and a Vulkan 1.4 GPU. Recording
 video needs a Vulkan 1.4 GPU and `ffmpeg` with VP9 (libvpx) or AV1 (SVT-AV1), but no
-display.
+display. The first configure downloads [Jolt Physics](https://github.com/jrouwe/JoltPhysics),
+which moves the vehicles and resolves their contacts.
 
 ```sh
 cmake --preset release            # or: debug, debug-clang
@@ -134,8 +135,9 @@ waits for one.
 
 Vehicles start on the ground in a row heading east from the origin, a couple of
 meters apart, and more can be added and removed while the simulator runs, with
-`multirotor-sim-ctl` or any client of the simulator socket. They don't collide with
-each other, nor yet with obstacles, which are only shown for now. Each waits for
+`multirotor-sim-ctl` or any client of the simulator socket. They collide with the
+ground and with each other, but not yet with obstacles, which are only shown for
+now. Each waits for
 its own flight controller, so the simulation doesn't start until every one has
 connected, and with `--unpaced`, a simulator without vehicles waits for one.
 
@@ -222,7 +224,7 @@ somewhere other than `$XDG_RUNTIME_DIR/multirotor-sim`.
 
 | Directory | Contents |
 |---|---|
-| `src/sim` | Vehicle model, dynamics and sensors. No clocks, threads or graphics. |
+| `src/sim` | Vehicle model, forces and sensors, moved by Jolt Physics. No clocks, threads or graphics. |
 | `src/runtime` | Runs the simulation against a clock (real time, or unpaced) and publishes snapshots |
 | `src/control` | The attitude controller that `multirotor-sim-pilot` flies with |
 | `src/ipc` | The SITL and simulator sockets, and the directory that holds them |
@@ -240,7 +242,8 @@ somewhere other than `$XDG_RUNTIME_DIR/multirotor-sim`.
 SI units throughout. The world frame is NED (x north, y east, z down, origin on
 the ground); the body frame is FRD (x forward, y right, z down), as in PX4 and
 MAVLink. Quaternions are (w, x, y, z) and rotate body-frame vectors into the world
-frame. The simulation steps at 1 kHz.
+frame. A vehicle's position is its center of mass, so a landed vehicle sits a few
+centimeters above z = 0. The simulation steps at 1 kHz.
 
 ## Protocols
 

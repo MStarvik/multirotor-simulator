@@ -170,7 +170,7 @@ bool fly(Vehicle& vehicle, const sim_sitl_sensors& sensors, const runtime::Optio
       .attitude = {sensors.truth.attitude[0], sensors.truth.attitude[1], sensors.truth.attitude[2],
                    sensors.truth.attitude[3]},
       .angular_velocity = to_vec3(sensors.truth.angular_velocity),
-      .on_ground = sensors.truth.position[2] >= 0.0,
+      .on_ground = (sensors.flags & SIM_SITL_ON_GROUND) != 0,
   };
   const SensorReadings readings{
       .imu = {.specific_force = to_vec3(sensors.accelerometer), .angular_velocity = to_vec3(sensors.gyroscope)},

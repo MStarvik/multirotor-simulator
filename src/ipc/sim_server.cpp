@@ -341,8 +341,7 @@ runtime::VehicleSpec SimServer::spawn_spec(const ::sim_ctl_spawn_vehicle& reques
       .name = read_name(request.name),
       .model = make_multirotor(frame),  // Throws std::invalid_argument for an impossible frame.
       .initial_state = {.position = position,
-                        .attitude = from_rotation_vector({0.0, 0.0, request.yaw}),
-                        .on_ground = position.z == 0.0},
+                        .attitude = from_rotation_vector({0.0, 0.0, request.yaw})},
   };
 }
 

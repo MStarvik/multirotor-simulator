@@ -18,7 +18,12 @@ MultirotorModel make_multirotor(const SymmetricFrame& frame) {
   }
 
   MultirotorModel model{
-      .body = frame.body, .propulsion = frame.propulsion, .sensors = frame.sensors, .rotors = {}};
+      .body = frame.body,
+      .propulsion = frame.propulsion,
+      .sensors = frame.sensors,
+      .geometry = frame.geometry,
+      .rotors = {},
+  };
   for (int i = 0; i < count; ++i) {
     // Measured from the nose, clockwise seen from above (from +x towards +y).
     const double angle = 2.0 * std::numbers::pi * (i + 0.5) / count;

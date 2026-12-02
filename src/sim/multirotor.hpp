@@ -29,6 +29,14 @@ struct PropulsionParams {
   double propeller_radius = 0.12;      // m
 };
 
+// The vehicle's shape, which it is drawn with and collides with: a box for the
+// central body, an arm out to each rotor, and a propeller disc above each rotor.
+struct FrameGeometry {
+  Vec3 hub_half_extents{0.07, 0.045, 0.025};  // Central body, along body x, y, z, m.
+  double arm_half_width = 0.008;              // m
+  double propeller_height = 0.017;            // Of the disc above its rotor's position, m.
+};
+
 struct Rotor {
   Vec3 position;  // Body frame, m.
   double spin;    // +1 if it turns clockwise seen from above, -1 if counter-clockwise.
@@ -40,6 +48,7 @@ struct MultirotorModel {
   BodyParams body;
   PropulsionParams propulsion;
   SensorParams sensors;
+  FrameGeometry geometry;
   std::vector<Rotor> rotors;
 };
 
@@ -51,6 +60,7 @@ struct SymmetricFrame {
   BodyParams body;
   PropulsionParams propulsion;
   SensorParams sensors;
+  FrameGeometry geometry;
 };
 
 // Rotor 0 sits just right of the nose (the "X" layout for a quadrotor). The rest

@@ -129,13 +129,14 @@ Vec3 to_vec3(const ipc::Float3& v) { return {v[0], v[1], v[2]}; }
 
 Mesh make_multirotor_mesh(const MultirotorModel& model) {
   Mesh mesh;
-  add_box(mesh, {}, {0.07, 0.045, 0.025}, 0.0, body_color);
+  const FrameGeometry& geometry = model.geometry;
+  add_box(mesh, {}, geometry.hub_half_extents, 0.0, body_color);
   add_box(mesh, {0.085, 0.0, 0.0}, {0.015, 0.02, 0.012}, 0.0, front_color);  // Nose.
 
   for (const Rotor& rotor : model.rotors) {
     const Vec3& p = rotor.position;
     const double reach = std::hypot(p.x, p.y);
-    add_box(mesh, {0.5 * p.x, 0.5 * p.y, 0.5 * p.z}, {0.5 * reach, 0.008, 0.008}, std::atan2(p.y, p.x),
+    add_box(mesh, {0.5 * p.x, 0.5 * p.y, 0.5 * p.z}, {0.5 * reach, geometry.arm_half_width, geometry.arm_half_width}, std::atan2(p.y, p.x),
             arm_color);
     add_box(mesh, p, {0.014, 0.014, 0.015}, 0.0, body_color);  // Motor.
 
@@ -143,8 +144,8 @@ Mesh make_multirotor_mesh(const MultirotorModel& model) {
     const Color& disc_color = p.x > side_tolerance    ? front_color
                               : p.x < -side_tolerance ? back_color
                                                       : side_color;
-    // Just above the motor (up is -z).
-    add_disc(mesh, p + Vec3{0.0, 0.0, -0.017}, model.propulsion.propeller_radius, disc_color);
+    add_disc(mesh, p + Vec3{0.0, 0.0, -geometry.propeller_height}, model.propulsion.propeller_radius,
+             disc_color);  // Up is -z.
   }
   return mesh;
 }

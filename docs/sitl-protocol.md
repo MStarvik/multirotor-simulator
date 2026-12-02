@@ -57,7 +57,7 @@ ignore it, but must order its motor outputs as the rotors are listed here.
 
 | Field | Meaning |
 |---|---|
-| `flags` | `SIM_SITL_BAROMETER_FRESH`: the barometer was sampled this step (50 Hz). `SIM_SITL_RESET`: the simulation was reset since the previous message. |
+| `flags` | `SIM_SITL_BAROMETER_FRESH`: the barometer was sampled this step (50 Hz). `SIM_SITL_RESET`: the simulation was reset since the previous message. `SIM_SITL_ON_GROUND`: ground truth, like `truth`; the vehicle touches something that holds it up, such as the ground. |
 | `sequence` | Increases by one per step; echo it in the answer |
 | `time_ns` | Simulation time of the measurements |
 | `accelerometer[3]` | Specific force, body frame, m/s². About (0, 0, −9.81) at rest. |

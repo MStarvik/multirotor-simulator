@@ -101,7 +101,7 @@ bool SitlController::send_sensors(const runtime::ControllerInput& input) {
   sim_sitl_sensors message{};
   message.header = {.type = SIM_SITL_SENSORS, .version = SIM_SITL_PROTOCOL_VERSION};
   message.flags = (sensors.barometer_fresh ? SIM_SITL_BAROMETER_FRESH : 0u) |
-                  (reset_pending_ ? SIM_SITL_RESET : 0u);
+                  (reset_pending_ ? SIM_SITL_RESET : 0u) | (truth.on_ground ? SIM_SITL_ON_GROUND : 0u);
   message.sequence = sequence_;
   message.time_ns = input.step * step_ns_;
   copy(sensors.imu.specific_force, message.accelerometer);

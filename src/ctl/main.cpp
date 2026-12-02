@@ -44,7 +44,8 @@ Commands:
   speed FACTOR          run at FACTOR times real time
   spawn NAME [options]  add a vehicle, with the simulator's frame unless given;
                         it waits for a flight controller on vehicles/NAME.sock:
-      --at N,E[,D]        where it starts, m (default: 0,0,0; D is down, so <= 0)
+      --at N,E[,D]        where it starts, m (default: 0,0,0; D is down, so <= 0,
+                          and a vehicle too low to fit is put on the ground)
       --yaw DEGREES       heading, clockwise from north (default: 0)
       --rotors N, --arm-length M, --mass KG
   remove NAME           remove a vehicle

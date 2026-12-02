@@ -62,6 +62,7 @@ struct sim_sitl_hello {
 enum sim_sitl_sensor_flags : uint32_t {
   SIM_SITL_BAROMETER_FRESH = 1u << 0,  // The barometer was sampled at this step.
   SIM_SITL_RESET = 1u << 1,            // The simulation was reset since the last message.
+  SIM_SITL_ON_GROUND = 1u << 2,        // Ground truth: something holds the vehicle up.
 };
 
 struct sim_sitl_ground_truth {

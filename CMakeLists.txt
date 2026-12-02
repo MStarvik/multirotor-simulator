@@ -31,6 +31,36 @@ pkg_check_modules(xkbcommon REQUIRED IMPORTED_TARGET xkbcommon)
 include(Shaders)
 include(WaylandProtocols)
 
+# Jolt Physics integrates the rigid bodies and resolves their contacts. Built from
+# source, since its options must match between the library and its users.
+include(FetchContent)
+set(DOUBLE_PRECISION ON)               # Double-precision positions.
+set(CROSS_PLATFORM_DETERMINISTIC ON)   # Equal inputs give equal runs, on any platform.
+set(OVERRIDE_CXX_FLAGS OFF)
+set(ENABLE_ALL_WARNINGS OFF)
+set(ENABLE_INSTALL OFF)
+set(ENABLE_OBJECT_STREAM OFF)
+set(INTERPROCEDURAL_OPTIMIZATION OFF)  # Follows CMAKE_INTERPROCEDURAL_OPTIMIZATION instead.
+set(FLOATING_POINT_EXCEPTIONS_ENABLED OFF)
+set(DEBUG_RENDERER_IN_DEBUG_AND_RELEASE OFF)
+set(PROFILER_IN_DEBUG_AND_RELEASE OFF)
+set(JPH_USE_DX12 OFF)
+set(JPH_USE_VK OFF)
+set(JPH_USE_MTL OFF)
+set(JPH_USE_CPU_COMPUTE OFF)
+set(TARGET_UNIT_TESTS OFF)
+set(TARGET_HELLO_WORLD OFF)
+set(TARGET_PERFORMANCE_TEST OFF)
+set(TARGET_SAMPLES OFF)
+set(TARGET_VIEWER OFF)
+FetchContent_Declare(JoltPhysics
+  URL https://github.com/jrouwe/JoltPhysics/archive/refs/tags/v5.7.0.tar.gz
+  URL_HASH SHA256=9a0a405f2375dc4bd9f72486c56e1cbc7794c6a62e42fc48fadea45dfc93dacc
+  SOURCE_SUBDIR Build
+  SYSTEM
+  EXCLUDE_FROM_ALL)
+FetchContent_MakeAvailable(JoltPhysics)
+
 # -----------------------------------------------------------------------------
 # Shared build options
 # -----------------------------------------------------------------------------
@@ -58,7 +88,7 @@ add_library(sim_core STATIC
   src/sim/sensors.cpp
   src/sim/simulation.cpp)
 target_include_directories(sim_core PUBLIC src)
-target_link_libraries(sim_core PRIVATE sim_build_options)
+target_link_libraries(sim_core PRIVATE sim_build_options Jolt)
 
 # -----------------------------------------------------------------------------
 # Runtime: runs the simulation against a clock and publishes snapshots
@@ -165,6 +195,9 @@ set(test_sockets ${CMAKE_CURRENT_BINARY_DIR}/sockets)
 add_executable(sensor-test tests/sensor_test.cpp)
 target_link_libraries(sensor-test PRIVATE sim_build_options sim_core)
 add_test(NAME sensors COMMAND sensor-test)
+add_executable(physics-test tests/physics_test.cpp)
+target_link_libraries(physics-test PRIVATE sim_build_options sim_core)
+add_test(NAME physics COMMAND physics-test)
 add_executable(sim-server-test tests/sim_server_test.cpp)
 target_link_libraries(sim-server-test PRIVATE sim_build_options sim_ipc)
 add_test(NAME sim-server COMMAND sim-server-test ${test_sockets}/sim-server)
@@ -203,8 +236,8 @@ add_test(NAME spawn-and-remove
                   "$1" --socket-dir "$sockets" >/dev/null & simulator=$!
                   ctl() { "$tool" --socket-dir "$sockets" "$@"; }
                   sleep 0.5
-                  ctl spawn alpha --at 0,5 --rotors 6 &&
-                  ctl status | grep -q "alpha: 6 rotors, at 0.00,5.00,0.00, heading 0°, no flight controller" &&
+                  ctl spawn alpha --at 0,5,-2 --rotors 6 &&
+                  ctl status | grep -q "alpha: 6 rotors, at 0.00,5.00,-2.00, heading 0°, no flight controller" &&
                   ! ctl spawn alpha 2>/dev/null &&
                   ctl spawn bravo --at 0,-5 && [ -S "$sockets/vehicles/bravo.sock" ] &&
                   ctl remove bravo && [ ! -e "$sockets/vehicles/bravo.sock" ] &&

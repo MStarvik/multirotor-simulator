@@ -15,6 +15,7 @@ struct VehicleState {
   Quat attitude{};          // Rotates body-frame vectors into the world frame.
   Vec3 angular_velocity{};  // Body frame, rad/s.
   std::array<double, max_rotors> rotor_speeds{};  // rad/s
+  // Touching something that holds it up: the ground, or anything else below it.
   bool on_ground = true;
 };
 
