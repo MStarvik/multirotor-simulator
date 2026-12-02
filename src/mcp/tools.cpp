@@ -454,9 +454,10 @@ void remove(Simulator& simulator, bool vehicle, const std::string& name) {
   }
 }
 
-// An obstacle as set_box or set_cylinder give it. Changing an existing obstacle of
-// the same shape, what is left out stays as it was. For a new one, the position and
-// heading default to 0 and the color to gray, and the sizes are needed.
+// An obstacle as set_box or set_cylinder give it. Changing an existing obstacle,
+// which must be of the same shape, what is left out stays as it was. For a new
+// one, the position and heading default to 0 and the color to gray, and the sizes
+// are needed.
 struct ObstacleArguments {
   std::optional<std::string> name;  // Made up for a new obstacle if not given.
   runtime::ObstacleShape shape;
@@ -506,7 +507,15 @@ std::string set_obstacle(Simulator& simulator, const ObstacleArguments& given) {
     name = unused_name(shape_name(given.shape), taken);
   }
   const auto existing = std::ranges::find(before.obstacles, name, &runtime::Obstacle::name);
-  const bool change = existing != before.obstacles.end() && existing->shape == given.shape;
+  // The shapes' sizes don't carry over, so another shape's name is refused rather
+  // than taken over.
+  if (existing != before.obstacles.end() && existing->shape != given.shape) {
+    throw ToolError{std::format("{} is a {}, which set_{} can't change. Use set_{}, another name, or "
+                                "remove_obstacle first.",
+                                in_quotes(name), shape_name(existing->shape), shape_name(given.shape),
+                                shape_name(existing->shape))};
+  }
+  const bool change = existing != before.obstacles.end();
   runtime::Obstacle obstacle = change ? *existing
                                       : runtime::Obstacle{.name = name,
                                                           .shape = given.shape,

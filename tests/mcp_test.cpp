@@ -257,8 +257,9 @@ void test_tools(sim::mcp::Server& server, const std::filesystem::path& root) {
                                        R"("height":4,"altitude":1,"color":"#3366CC"})");
   check(!result.error && result.text.starts_with("Added cylinder"), "adding a cylinder");
   result = client.call("set_cylinder", R"({"instance":"one","name":"wall","diameter":1})");
-  check(result.error && result.text == "height is needed for a new cylinder.",
-        "a cylinder replacing a box needs its whole size");
+  check(result.error && result.text == R"("wall" is a box, which set_cylinder can't change. Use set_box, another )"
+                                       R"(name, or remove_obstacle first.)",
+        "a box's name is refused for a cylinder");
   result = client.call("status", R"({"instance":"one"})");
   check(result.text.contains(R"({"name":"wall","shape":"box","north":6,"east":0,"altitude":0,"length":0.3,)"
                              R"("width":6,"height":3,"heading":10,"color":"red"})"),
@@ -273,6 +274,9 @@ void test_tools(sim::mcp::Server& server, const std::filesystem::path& root) {
                                        R"("height":1,"color":"mauve"})");
   check(result.error && result.text.starts_with("Unknown color mauve. Use #rrggbb or one of: red,"),
         "an unknown color is refused, naming the known ones");
+  result = client.call("set_box", R"({"instance":"one","name":"pole","length":1,"width":1,"height":1})");
+  check(result.error && result.text.starts_with(R"("pole" is a cylinder, which set_box can't change.)"),
+        "a cylinder's name is refused for a box, even given the whole size");
   result = client.call("remove_obstacle", R"({"instance":"one","name":"pole"})");
   check(!result.error && result.text == R"(Removed obstacle "pole".)", "removing an obstacle");
   result = client.call("remove_obstacle", R"({"instance":"one","name":"pole"})");
