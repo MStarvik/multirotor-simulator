@@ -208,8 +208,12 @@ class Arguments {
 // Units and colors
 // -----------------------------------------------------------------------------
 
+// Divides by the steps per unit rather than multiplying by the step, so that the
+// result is the double nearest the rounded value, which prints short: 330 / 100 is
+// 3.3, where 330 * 0.01 is 3.3000000000000003.
 double round_to(double value, double step) {
-  const double rounded = std::round(value / step) * step;
+  const double steps_per_unit = 1.0 / step;
+  const double rounded = std::round(value * steps_per_unit) / steps_per_unit;
   return rounded == 0.0 ? 0.0 : rounded;  // Not -0.
 }
 

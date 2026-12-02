@@ -251,6 +251,9 @@ void test_tools(sim::mcp::Server& server, const std::filesystem::path& root) {
   result = client.call("set_box", R"({"instance":"one","length":1,"width":1,"height":1})");
   check(!result.error && result.text.starts_with(R"(Added box: {"name":"box1",)"),
         "a box without a name is given one");
+  result = client.call("set_box", R"({"instance":"one","name":"box1","width":3.3,"height":0.07})");
+  check(!result.error && result.text.contains(R"("width":3.3,"height":0.07,)"),
+        "sizes are given to the centimeter, without float noise");
   check(!client.call("remove_obstacle", R"({"instance":"one","name":"box1"})").error,
         "an obstacle is removed by the name it was given");
   result = client.call("set_cylinder", R"({"instance":"one","name":"pole","north":3,"east":3,"diameter":0.4,)"
