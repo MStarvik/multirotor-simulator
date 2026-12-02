@@ -574,7 +574,7 @@ constexpr Parameter center_north_parameter{"north", Type::number, "m, of its cen
 constexpr Parameter center_east_parameter{"east", Type::number, "m, of its center; default 0"};
 
 constexpr std::array box_parameters{
-    Parameter{"name", Type::string, "Like wall; made up if left out. An existing name changes that obstacle"},
+    Parameter{"name", Type::string, "Like wall; made up if left out"},
     center_north_parameter,
     center_east_parameter,
     Parameter{"length", Type::number, "m, along its heading; needed for a new box"},
@@ -587,7 +587,7 @@ constexpr std::array box_parameters{
 };
 
 constexpr std::array cylinder_parameters{
-    Parameter{"name", Type::string, "Like wall; made up if left out. An existing name changes that obstacle"},
+    Parameter{"name", Type::string, "Like pole; made up if left out"},
     center_north_parameter,
     center_east_parameter,
     Parameter{"diameter", Type::number, "m; needed for a new cylinder"},

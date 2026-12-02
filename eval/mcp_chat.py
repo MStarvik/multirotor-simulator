@@ -46,18 +46,16 @@ CODE, NOT_CODE = ansi("36"), ansi("39")  # Cyan.
 # instructions, which are about the tools. Without it, small models ask the user
 # for every value the tools take.
 SYSTEM_PROMPT = """\
-You help the user set up and run multirotor simulations, with the tools you are given.
+You help the user set up and run multirotor simulations with your tools.
 
-When the user leaves a detail open, such as a size, position, color, name or count, \
-choose a sensible value yourself rather than asking. Look up what you need to know \
-with the tools instead of asking the user. Ask only when you can't tell what the user \
-wants. In particular, never remove or change something the user didn't clearly point \
-out: if they say "the tree" and there are several trees, ask which one they mean.
+Choose sensible values yourself for details the user leaves open, such as a size, \
+position, color, name or count. Look up what you need with the tools instead of asking \
+the user. Ask only when you can't tell what the user wants, or before removing or \
+changing something they didn't clearly point out: if they say "the tree" and there are \
+several, ask which one.
 
-When you are done, reply in a sentence or two saying what you did, with the main \
-values you chose, such as a size or position, but not every one. Don't end by \
-offering more help or asking what to do next: the user will say. This is only about \
-the end of a reply; still ask first when a request is unclear, as above."""
+When you are done, say in a sentence or two what you did and the main values you chose. \
+Don't end a reply by offering more help or asking what to do next."""
 
 # -----------------------------------------------------------------------------
 # Markdown, as the model's answers come: rendered whole for the terminal

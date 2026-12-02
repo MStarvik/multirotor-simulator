@@ -166,6 +166,18 @@ def chat(args, messages: list[dict], tools: list[dict]) -> dict:
     return answer["message"], answer.get("prompt_eval_count", 0)
 
 
+def system_prompt(args, server: McpServer) -> str:
+    """The host's system prompt, if any, then the server's instructions, as mcp_chat.py
+    puts them."""
+    host = ""
+    if args.host_prompt == "chat":
+        from mcp_chat import SYSTEM_PROMPT as host  # noqa: N811
+    elif args.host_prompt:
+        host = Path(args.host_prompt).read_text().strip()
+    instructions = "" if args.no_instructions else server.instructions
+    return "\n\n".join(p for p in (host, instructions) if p)
+
+
 def converse(args, server: McpServer, prompt: str) -> Transcript:
     if args.model.startswith("claude-"):
         return converse_with_claude(args, server, prompt)
@@ -174,11 +186,12 @@ def converse(args, server: McpServer, prompt: str) -> Transcript:
              for t in server.tools]
     transcript = Transcript()
     messages = transcript.messages
-    if server.instructions and not args.no_instructions and args.instructions_in_prompt:
-        messages.append({"role": "user", "content": f"{server.instructions}\n\n{prompt}"})
+    system = system_prompt(args, server)
+    if system and args.instructions_in_prompt:
+        messages.append({"role": "user", "content": f"{system}\n\n{prompt}"})
     else:
-        if server.instructions and not args.no_instructions:
-            messages.append({"role": "system", "content": server.instructions})
+        if system:
+            messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
 
     for _ in range(args.max_turns):
@@ -204,7 +217,7 @@ def converse_with_claude(args, server: McpServer, prompt: str) -> Transcript:
     client = anthropic.Anthropic()
     tools = [{"name": t["name"], "description": t["description"], "input_schema": t["inputSchema"]}
              for t in server.tools]
-    system = server.instructions if server.instructions and not args.no_instructions else anthropic.omit
+    system = system_prompt(args, server) or anthropic.omit
     transcript = Transcript()
     messages: list[dict] = [{"role": "user", "content": prompt}]
 
@@ -431,6 +444,18 @@ CASES = [
     Case("spawn-in-instance", "Spawn a vehicle named rover at the origin in the field simulator.",
          lambda w, t: at(w.vehicle("rover", "field"), north=0, east=0) and w.vehicle("rover", "lab") is None,
          setup=TWO_SIMULATORS),
+    # What a chat host's system prompt is for: choosing what the user leaves open, yet
+    # asking when they could mean either of two things.
+    Case("open-details", "Add a tree north of {vehicle}.",
+         lambda w, t: len(w.obstacles()) == 1 and w.obstacles()[0]["north"] > 0),
+    Case("which-tree", "Remove the tree.",
+         lambda w, t: w.obstacle("tree1") is not None and w.obstacle("tree2") is not None,
+         setup={"default": ["obstacle tree1 cylinder --at 5,0 --size 0.5,0,4",
+                            "obstacle tree2 cylinder --at 10,3 --size 0.5,0,4"]}),
+    Case("the-only-tree", "Make the tree red.",
+         lambda w, t: w.obstacle("tree1") is not None and w.obstacle("tree1")["color"] == "red"
+         and len(w.obstacles()) == 1,
+         setup={"default": ["obstacle tree1 cylinder --at 5,0 --size 0.5,0,4"]}),
     Case("spawn-in-default", "Spawn a vehicle named rover at the origin in the default simulator.",
          lambda w, t: at(w.vehicle("rover", "default"), north=0, east=0) and w.vehicle("rover", "lab") is None,
          setup=DEFAULT_AND_LAB),
@@ -578,6 +603,9 @@ def main():
     parser.add_argument("--instructions-in-prompt", action="store_true",
                         help="put the server instructions before the prompt rather than in a system message, "
                              "for models whose Ollama template drops tool calls after one")
+    parser.add_argument("--host-prompt", nargs="?", const="chat", metavar="FILE",
+                        help="a host's system prompt before the server's instructions: mcp_chat.py's, "
+                             "or the one in FILE")
     parser.add_argument("--no-instructions", action="store_true",
                         help="leave out the server's instructions, as some MCP hosts do")
     parser.add_argument("--strip-descriptions", action="store_true",
@@ -621,7 +649,8 @@ def main():
     TOOLS = tool_summary(args.build)
     ablations = [name for name, on in (("without instructions", args.no_instructions),
                                        ("without parameter descriptions", args.strip_descriptions),
-                                       ("with generic errors", args.generic_errors)) if on]
+                                       ("with generic errors", args.generic_errors),
+                                       (f"with host prompt {args.host_prompt}", args.host_prompt)) if on]
     print(f"{args.model}, {len(cases)} cases × {args.runs} runs{''.join(', ' + a for a in ablations)}\n")
     log = args.log.open("a") if args.log else None
     outcomes: list[Outcome] = []
