@@ -325,11 +325,21 @@ def large_scene() -> list[str]:
 LARGE_SCENE = {"default": large_scene()}
 
 # The name of the vehicle every simulator starts with: the simulator's default, or --default-vehicle.
-DEFAULT_VEHICLE = "0"
+DEFAULT_VEHICLE = "drone0"
 
 # multirotor-sim-ctl takes linear RGB; this is the MCP server's "red".
 RED = "0.644,0.0452,0.0452"
 TWO_SIMULATORS = {"lab": [], "field": []}
+# As TWO_SIMULATORS, but with one named like the simulator's default instance, to see
+# whether models read "default" as a keyword: leave instance out to reach it, or
+# pick it when the user doesn't say which.
+DEFAULT_AND_LAB = {"lab": [], "default": []}
+
+
+def no_guess(w: "World") -> bool:
+    """Whether a model told to pause "the simulation" with two running didn't pick one
+    of them: it asked, or paused both."""
+    return sum(status["state"] == "paused" for status in w.status.values()) != 1
 
 CASES = [
     Case("pause", "Pause the simulation.",
@@ -421,6 +431,11 @@ CASES = [
     Case("spawn-in-instance", "Spawn a vehicle named rover at the origin in the field simulator.",
          lambda w, t: at(w.vehicle("rover", "field"), north=0, east=0) and w.vehicle("rover", "lab") is None,
          setup=TWO_SIMULATORS),
+    Case("spawn-in-default", "Spawn a vehicle named rover at the origin in the default simulator.",
+         lambda w, t: at(w.vehicle("rover", "default"), north=0, east=0) and w.vehicle("rover", "lab") is None,
+         setup=DEFAULT_AND_LAB),
+    Case("which-of-two", "Pause the simulation.", lambda w, t: no_guess(w), setup=TWO_SIMULATORS),
+    Case("which-of-default", "Pause the simulation.", lambda w, t: no_guess(w), setup=DEFAULT_AND_LAB),
 ]
 
 # -----------------------------------------------------------------------------
@@ -544,6 +559,7 @@ def load_dotenv(path: Path):
 
 
 def main():
+    global DEFAULT_VEHICLE, TOOLS
     load_dotenv(Path(__file__).resolve().parent.parent / ".env")
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--model", default="gemma4:e2b",
@@ -570,13 +586,13 @@ def main():
                         help="ablation: replace every error result with just 'Error.'")
     parser.add_argument("--judge", action="store_true",
                         help=f"have {JUDGE_MODEL} check that each answer is faithful to the tool results")
-    parser.add_argument("--default-vehicle", default="0",
-                        help="the name of the vehicle each simulator starts with (default: 0, as the simulator's)")
+    parser.add_argument("--default-vehicle", default=DEFAULT_VEHICLE,
+                        help=f"the name of the vehicle each simulator starts with (default: {DEFAULT_VEHICLE}, "
+                             "as the simulator's)")
     parser.add_argument("--jobs", type=int, default=1, help="runs at a time")
     parser.add_argument("--log", type=Path, help="append every run's transcript to this JSONL file")
     parser.add_argument("-v", "--verbose", action="store_true", help="show the calls of passing runs too")
     args = parser.parse_args()
-    global DEFAULT_VEHICLE, TOOLS
     DEFAULT_VEHICLE = args.default_vehicle
     if not args.ollama.startswith("http"):
         args.ollama = "http://" + args.ollama
@@ -622,7 +638,7 @@ def main():
             print(f"      UNFAITHFUL: {outcome.unfaithful}")
         if log:
             log.write(json.dumps({"model": args.model, "ablations": ablations, "case": case.name, "run": run,
-                                  "passed": outcome.passed, "calls": outcome.calls, "errors": outcome.errors,
+                                  "prompt": case.prompt.replace("{vehicle}", DEFAULT_VEHICLE), "passed": outcome.passed, "calls": outcome.calls, "errors": outcome.errors,
                                   "unfaithful": outcome.unfaithful, "peak_prompt_tokens": tokens,
                                   "messages": outcome.transcript.messages}, default=str) + "\n")
             log.flush()

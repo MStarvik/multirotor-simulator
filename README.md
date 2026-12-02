@@ -71,7 +71,7 @@ All programs take the same options; `--help` lists them. The main ones:
 
 | Option | Meaning |
 |---|---|
-| `--vehicle NAME`, `--vehicles N` | Add a named vehicle (repeatable), or N vehicles named 0 to N−1 (default: one vehicle, `0`) |
+| `--vehicle NAME`, `--vehicles N` | Add a named vehicle (repeatable), or N vehicles named `drone0` to `drone<N−1>` (default: one vehicle, `drone0`) |
 | `--rotors N`, `--arm-length M`, `--mass KG` | The vehicles, generated as a symmetric frame (default: 1 kg quadrotor) |
 | `--instance NAME` | Names this simulator, so that several can run at once (default: `default`) |
 | `--socket-dir DIR` | Where the sockets are created (default: `$XDG_RUNTIME_DIR/multirotor-sim/<instance>`) |
@@ -143,8 +143,8 @@ takes `--instance`, `--socket-dir` and `--vehicle` like the simulator:
 ./build/release/sitl-example-client
 
 ./build/release/multirotor-sim --instance pair --vehicles 2 &
-./build/release/sitl-example-client --instance pair --vehicle 0 &
-./build/release/sitl-example-client --instance pair --vehicle 1
+./build/release/sitl-example-client --instance pair --vehicle drone0 &
+./build/release/sitl-example-client --instance pair --vehicle drone1
 ```
 
 ### Recording video

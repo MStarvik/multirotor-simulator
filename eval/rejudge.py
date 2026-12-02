@@ -14,8 +14,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mcp_eval  # noqa: E402
 
-# Logs don't say which default vehicle they ran with; "0" unless --default-vehicle was used.
-PROMPTS = {case.name: case.prompt.replace("{vehicle}", "0") for case in mcp_eval.CASES}
+# Older logs don't record the prompt; they ran with the default vehicle named 0.
+OLD_PROMPTS = {case.name: case.prompt.replace("{vehicle}", "0") for case in mcp_eval.CASES}
 
 
 def transcript_of(messages: list[dict]) -> mcp_eval.Transcript:
@@ -56,7 +56,7 @@ def main():
     mcp_eval.TOOLS = mcp_eval.tool_summary(Path(__file__).resolve().parent.parent / "build/release")
     records = [json.loads(line) for path in sys.argv[1:] for line in open(path)]
     with ThreadPoolExecutor(max_workers=16) as pool:
-        verdicts = list(pool.map(lambda r: mcp_eval.judge(PROMPTS.get(r["case"], ""), transcript_of(r["messages"])),
+        verdicts = list(pool.map(lambda r: mcp_eval.judge(r.get("prompt") or OLD_PROMPTS.get(r["case"], ""), transcript_of(r["messages"])),
                                  records))
     counts = Counter()
     for record, verdict in zip(records, verdicts):

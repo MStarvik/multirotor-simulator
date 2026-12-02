@@ -24,7 +24,7 @@ struct Options {
   SymmetricFrame frame;  // Shared by all vehicles.
   // Vehicle names, which name their SITL sockets. Vehicle i starts i·spacing east of
   // the origin.
-  std::vector<std::string> vehicles{"0"};
+  std::vector<std::string> vehicles{"drone0"};
   double step_size = 0.001;  // s
   std::uint64_t seed = 1;    // Sensor noise seed.
   std::string instance = "default";         // Names this simulator's socket directory.

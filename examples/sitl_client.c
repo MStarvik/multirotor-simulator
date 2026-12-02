@@ -10,7 +10,7 @@
 // barometer instead; the attitude loop here does use the gyroscope.
 //
 // Usage: sitl-example-client [--instance NAME | --socket-dir DIR] [--vehicle NAME]
-// The defaults match the simulator's: instance "default", vehicle "0".
+// The defaults match the simulator's: instance "default", vehicle "drone0".
 
 #define _POSIX_C_SOURCE 200809L  // POSIX declarations, which strict C23 mode hides.
 
@@ -223,7 +223,7 @@ static void usage_error(const char* program) {
 int main(int argc, char** argv) {
   const char* instance = "default";
   const char* socket_dir = nullptr;
-  const char* vehicle_name = "0";
+  const char* vehicle_name = "drone0";
   for (int i = 1; i < argc; ++i) {
     if (i + 1 >= argc) {
       usage_error(argv[0]);

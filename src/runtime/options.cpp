@@ -22,8 +22,8 @@ namespace {
 constexpr std::string_view usage = R"(Usage: {} [options]
 
 Vehicles:
-  --vehicle NAME      add a vehicle; repeat for more (default: one vehicle named 0)
-  --vehicles N        add N vehicles named 0 to N-1
+  --vehicle NAME      add a vehicle; repeat for more (default: one vehicle named drone0)
+  --vehicles N        add N vehicles named drone0 to drone<N-1>
   --rotors N          number of rotors; even, 4 to 12 (default: 4)
   --arm-length M      distance from the center to each rotor in meters (default: 0.225)
   --mass KG           vehicle mass in kilograms (default: 1.0)
@@ -170,7 +170,7 @@ std::optional<Options> parse_options(std::span<char* const> args) {
         throw std::invalid_argument{"--vehicles must be between 1 and 64"};
       }
       for (int n = 0; n < count; ++n) {
-        options.vehicles.push_back(std::to_string(n));
+        options.vehicles.push_back(std::format("drone{}", n));
       }
     } else if (option == "--rotors") {
       options.frame.rotor_count = parse_number<int>(option, value());
@@ -235,7 +235,7 @@ std::optional<Options> parse_options(std::span<char* const> args) {
   }
 
   if (options.vehicles.empty()) {
-    options.vehicles.emplace_back("0");
+    options.vehicles.emplace_back("drone0");
   }
   for (auto i = options.vehicles.begin(); i != options.vehicles.end(); ++i) {
     if (std::find(std::next(i), options.vehicles.end(), *i) != options.vehicles.end()) {

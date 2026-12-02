@@ -185,7 +185,7 @@ endfunction()
 add_demo_test(demo-quadrotor quadrotor)
 add_demo_test(demo-hexarotor hexarotor --rotors 6)
 add_demo_test(demo-octorotor octorotor --rotors 8 --mass 2.5)
-add_demo_test(demo-three-vehicles three-vehicles --vehicles 3)
+add_demo_test(demo-three-vehicles three --vehicles 3)
 # Lockstep over the SITL socket: the example client flies a circle and fails if it
 # tracks it poorly. The simulator runs in the background and ends the run.
 add_test(NAME sitl-lockstep
