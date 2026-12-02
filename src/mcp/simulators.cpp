@@ -19,10 +19,13 @@ namespace {
 // even waiting for a flight controller.
 constexpr auto answer_timeout = std::chrono::seconds{5};
 
-std::string join(const std::vector<std::string>& names) {
+// Names in prose are quoted, so that a vehicle named 0 doesn't read as a count.
+std::string in_quotes(std::string_view name) { return std::format("\"{}\"", name); }
+
+std::string join_quoted(const std::vector<std::string>& names) {
   std::string joined;
   for (const std::string& name : names) {
-    joined += joined.empty() ? name : ", " + name;
+    joined += (joined.empty() ? "" : ", ") + in_quotes(name);
   }
   return joined;
 }
@@ -33,12 +36,12 @@ ipc::Scene Simulator::scene() {
   const std::uint32_t id = send(ipc::to_bytes(ipc::make_header(SIM_CTL_GET_SCENE)));
   const std::vector<std::byte> answer = receive(id);
   if (ipc::read_as<sim_header>(answer).type != SIM_VIEW_SCENE) {
-    throw ToolError{std::format("Simulator {} sent an unexpected answer.", instance_)};
+    throw ToolError{std::format("Simulator \"{}\" sent an unexpected answer.", instance_)};
   }
   try {
     return ipc::decode_scene(answer);
   } catch (const std::invalid_argument&) {
-    throw ToolError{std::format("Simulator {} sent a malformed answer.", instance_)};
+    throw ToolError{std::format("Simulator \"{}\" sent a malformed answer.", instance_)};
   }
 }
 
@@ -46,7 +49,7 @@ sim_ctl_reply Simulator::request(std::span<const std::byte> message) {
   const std::uint32_t id = send(message);
   const std::vector<std::byte> answer = receive(id);
   if (answer.size() != sizeof(sim_ctl_reply) || ipc::read_as<sim_header>(answer).type != SIM_CTL_REPLY) {
-    throw ToolError{std::format("Simulator {} sent an unexpected answer.", instance_)};
+    throw ToolError{std::format("Simulator \"{}\" sent an unexpected answer.", instance_)};
   }
   sim_ctl_reply reply = ipc::read_as<sim_ctl_reply>(answer);
   reply.message[sizeof reply.message - 1] = '\0';
@@ -59,7 +62,7 @@ std::uint32_t Simulator::send(std::span<const std::byte> message) {
   header.id = next_id_++;
   std::memcpy(bytes.data(), &header, sizeof header);
   if (::send(fd_.get(), bytes.data(), bytes.size(), MSG_NOSIGNAL) != static_cast<ssize_t>(bytes.size())) {
-    throw ToolError{std::format("Simulator {} has stopped.", instance_)};
+    throw ToolError{std::format("Simulator \"{}\" has stopped.", instance_)};
   }
   return header.id;
 }
@@ -70,11 +73,11 @@ std::vector<std::byte> Simulator::receive(std::uint32_t id) {
   while (true) {
     const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
     if (left.count() <= 0 || ipc::wait_readable(fd_.get(), static_cast<int>(left.count())) == 0) {
-      throw ToolError{std::format("Simulator {} didn't answer.", instance_)};
+      throw ToolError{std::format("Simulator \"{}\" didn't answer.", instance_)};
     }
     const ssize_t length = ::recv(fd_.get(), buffer.data(), buffer.size(), MSG_DONTWAIT);
     if (length == 0 || (length < 0 && errno != EAGAIN && errno != EINTR)) {
-      throw ToolError{std::format("Simulator {} has stopped.", instance_)};
+      throw ToolError{std::format("Simulator \"{}\" has stopped.", instance_)};
     }
     if (length < static_cast<ssize_t>(sizeof(sim_header))) {
       continue;
@@ -109,8 +112,8 @@ Simulator Simulators::connect(std::optional<std::string_view> instance) const {
     }
     const std::vector<std::string> instances = running();
     throw ToolError{instances.empty()
-                        ? std::format("No simulator named {} is running, nor any other.", *instance)
-                        : std::format("No simulator named {} is running. Running: {}.", *instance, join(instances))};
+                        ? std::format("No simulator named {} is running, nor any other.", in_quotes(*instance))
+                        : std::format("No simulator named {} is running. Running: {}.", in_quotes(*instance), join_quoted(instances))};
   }
 
   const std::vector<std::string> instances = running();
@@ -118,11 +121,12 @@ Simulator Simulators::connect(std::optional<std::string_view> instance) const {
     throw ToolError{"No simulator is running."};
   }
   if (instances.size() > 1) {
-    throw ToolError{std::format("Several simulators are running: {}. Say which with instance.", join(instances))};
+    throw ToolError{std::format("Several simulators are running: {}. Call again with instance set to one of them.",
+                                join_quoted(instances))};
   }
   std::optional<ipc::UniqueFd> fd = try_connect(instances.front());
   if (!fd) {
-    throw ToolError{std::format("Simulator {} has stopped.", instances.front())};
+    throw ToolError{std::format("Simulator \"{}\" has stopped.", instances.front())};
   }
   return {instances.front(), std::move(*fd)};
 }

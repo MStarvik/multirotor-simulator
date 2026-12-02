@@ -1,2 +1,5 @@
 build/
 compile_commands.json
+eval/.venv/
+.env
+__pycache__/

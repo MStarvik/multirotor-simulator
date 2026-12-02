@@ -183,7 +183,7 @@ Its tools are kept small and flat, so that small local models can use them too:
 | `status` | Shows a simulator's time, state, vehicles and obstacles |
 | `play`, `pause`, `reset` | As in the viewer |
 | `spawn_vehicle`, `remove_vehicle` | Adds or removes a vehicle |
-| `add_box`, `add_cylinder`, `remove_obstacle` | Adds, moves or removes an obstacle |
+| `set_box`, `set_cylinder`, `remove_obstacle` | Adds, changes or removes an obstacle |
 
 Every tool but `list_instances` takes an optional `instance`, which can be left out
 while only one simulator runs. Positions are north, east and altitude (up, not
@@ -209,6 +209,7 @@ somewhere other than `$XDG_RUNTIME_DIR/multirotor-sim`.
 | `src/simulator`, `src/viewer`, `src/pilot`, `src/recorder`, `src/ctl` | The programs |
 | `protocol/multirotor_sim` | C headers defining both socket protocols, for clients to include |
 | `examples`, `tests` | Example SITL client; tests run by `ctest` |
+| `eval` | `mcp_eval.py`, which measures how well a local model served by Ollama uses the MCP server's tools |
 
 ## Conventions
 

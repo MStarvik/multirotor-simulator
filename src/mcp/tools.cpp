@@ -34,14 +34,18 @@ struct Parameter {
   bool required = false;
 };
 
-constexpr Parameter instance_parameter{"instance", Type::string, "Simulator name; omit if only one runs"};
+constexpr Parameter instance_parameter{"instance", Type::string, "Simulator, not vehicle; omit if only one runs"};
 
 Json make_schema(std::span<const Parameter> parameters) {
   Json::Object properties;
   Json::Array required;
   for (const Parameter& parameter : parameters) {
-    Json::Object property{
-        {"type", parameter.type == Type::string ? "string" : parameter.type == Type::number ? "number" : "integer"}};
+    // Built with emplace_back rather than from an initializer list, which GCC 16
+    // wrongly warns about (-Warray-bounds) at -O3.
+    Json::Object property;
+    property.emplace_back("type", parameter.type == Type::string   ? "string"
+                                  : parameter.type == Type::number ? "number"
+                                                                   : "integer");
     if (!parameter.description.empty()) {
       property.emplace_back("description", parameter.description);
     }
@@ -62,6 +66,28 @@ std::string join(const std::vector<std::string>& names) {
   std::string joined;
   for (const std::string& name : names) {
     joined += joined.empty() ? name : ", " + name;
+  }
+  return joined;
+}
+
+// The first of prefix1, prefix2, ... that isn't taken, for something the model
+// didn't name.
+std::string unused_name(std::string_view prefix, const std::vector<std::string>& taken) {
+  for (std::size_t n = 1;; ++n) {
+    std::string name = std::format("{}{}", prefix, n);
+    if (!std::ranges::contains(taken, name)) {
+      return name;
+    }
+  }
+}
+
+// Names in prose are quoted, so that a vehicle named 0 doesn't read as a count.
+std::string in_quotes(std::string_view name) { return std::format("\"{}\"", name); }
+
+std::string join_quoted(const std::vector<std::string>& names) {
+  std::string joined;
+  for (const std::string& name : names) {
+    joined += (joined.empty() ? "" : ", ") + in_quotes(name);
   }
   return joined;
 }
@@ -139,13 +165,12 @@ class Arguments {
     return number;
   }
 
-  // For required arguments, which the constructor checked are there.
+  // For a required argument, which the constructor checked is there.
   [[nodiscard]] std::string required_string(std::string_view name) const { return *string(name); }
-  [[nodiscard]] double required_number(std::string_view name) const { return *number(name); }
 
-  [[nodiscard]] double positive(std::string_view name) const {
-    const double value = required_number(name);
-    if (value <= 0.0) {
+  [[nodiscard]] std::optional<double> optional_positive(std::string_view name) const {
+    const std::optional<double> value = number(name);
+    if (value && *value <= 0.0) {
       throw ToolError{std::format("{} must be more than 0.", name)};
     }
     return value;
@@ -159,12 +184,12 @@ class Arguments {
     return value;
   }
 
-  // A vehicle's or obstacle's name, checked as the simulator would.
-  [[nodiscard]] std::string name() const {
-    std::string value = required_string("name");
-    if (!runtime::is_valid_name(value)) {
+  // A vehicle's or obstacle's name if given, checked as the simulator would.
+  [[nodiscard]] std::optional<std::string> name() const {
+    std::optional<std::string> value = string("name");
+    if (value && !runtime::is_valid_name(*value)) {
       throw ToolError{std::format("Invalid name {}. Use up to {} letters, digits, -, _ and ., not starting with .",
-                                  value, runtime::max_name_length)};
+                                  in_quotes(*value), runtime::max_name_length)};
     }
     return value;
   }
@@ -301,7 +326,7 @@ std::string waiting_note(const ipc::Scene& scene) {
   const std::vector<std::string> names = waiting_for(scene);
   return names.empty() ? std::string{}
                        : std::format("\nThe simulation waits until these vehicles have a flight controller: {}.",
-                                     join(names));
+                                     join_quoted(names));
 }
 
 // A vehicle without a flight controller also says where one connects.
@@ -346,7 +371,7 @@ std::string state_of(const ipc::Scene& scene) {
   if (scene.paused) {
     return "paused";
   }
-  return waiting_for(scene).empty() ? "running" : "waiting";
+  return waiting_for(scene).empty() ? "playing" : "waiting";
 }
 
 Json describe_scene(const Simulators& simulators, const std::string& instance, const ipc::Scene& scene) {
@@ -380,7 +405,7 @@ std::string vehicle_names(const ipc::Scene& scene) {
   for (const ipc::SceneVehicle& vehicle : scene.vehicles) {
     names.push_back(vehicle.name);
   }
-  return names.empty() ? "There are no vehicles." : std::format("Vehicles: {}.", join(names));
+  return names.empty() ? "There are no vehicles." : std::format("Vehicles: {}.", join_quoted(names));
 }
 
 std::string obstacle_names(const ipc::Scene& scene) {
@@ -388,7 +413,7 @@ std::string obstacle_names(const ipc::Scene& scene) {
   for (const runtime::Obstacle& obstacle : scene.obstacles) {
     names.push_back(obstacle.name);
   }
-  return names.empty() ? "There are no obstacles." : std::format("Obstacles: {}.", join(names));
+  return names.empty() ? "There are no obstacles." : std::format("Obstacles: {}.", join_quoted(names));
 }
 
 // -----------------------------------------------------------------------------
@@ -421,41 +446,90 @@ void remove(Simulator& simulator, bool vehicle, const std::string& name) {
   const sim_ctl_reply reply = simulator.request(ipc::to_bytes(message));
   if (reply.status == SIM_NOT_FOUND) {
     const ipc::Scene scene = simulator.scene();
-    throw ToolError{vehicle ? std::format("No vehicle named {}. {}", name, vehicle_names(scene))
-                            : std::format("No obstacle named {}. {}", name, obstacle_names(scene))};
+    throw ToolError{vehicle ? std::format("No vehicle named {}. {}", in_quotes(name), vehicle_names(scene))
+                            : std::format("No obstacle named {}. {}", in_quotes(name), obstacle_names(scene))};
   }
   if (reply.status != SIM_OK) {
     throw ToolError{std::format("The simulator refused: {}.", reply.message)};
   }
 }
 
-// What add_box and add_cylinder may leave out. When replacing an obstacle, what is
-// left out stays as it was.
-struct OptionalObstacleFields {
+// An obstacle as set_box or set_cylinder give it. Changing an existing obstacle of
+// the same shape, what is left out stays as it was. For a new one, the position and
+// heading default to 0 and the color to gray, and the sizes are needed.
+struct ObstacleArguments {
+  std::optional<std::string> name;  // Made up for a new obstacle if not given.
+  runtime::ObstacleShape shape;
+  std::optional<double> north;
+  std::optional<double> east;
   std::optional<double> altitude;
   std::optional<double> heading;  // Degrees.
+  std::array<std::optional<double>, 3> size;  // As in runtime::Obstacle.
+  std::array<std::string_view, 3> size_names;
   std::optional<std::array<float, 3>> color;
 
-  explicit OptionalObstacleFields(const Arguments& arguments)
-      : altitude{arguments.altitude()},
+  ObstacleArguments(const Arguments& arguments, runtime::ObstacleShape obstacle_shape)
+      : name{arguments.name()},
+        shape{obstacle_shape},
+        north{arguments.number("north")},
+        east{arguments.number("east")},
+        altitude{arguments.altitude()},
         heading{arguments.number("heading")},
-        color{arguments.string("color").transform([](const std::string& c) { return parse_color(c); })} {}
+        color{arguments.string("color").transform([](const std::string& c) { return parse_color(c); })} {
+    if (shape == runtime::ObstacleShape::cylinder) {
+      const std::optional<double> diameter = arguments.optional_positive("diameter");
+      size = {diameter, diameter, arguments.optional_positive("height")};
+      size_names = {"diameter", "diameter", "height"};
+    } else {
+      size = {arguments.optional_positive("length"), arguments.optional_positive("width"),
+              arguments.optional_positive("height")};
+      size_names = {"length", "width", "height"};
+    }
+  }
 };
 
-// Adds or replaces an obstacle, and says which.
-std::string set_obstacle(Simulator& simulator, runtime::Obstacle obstacle, const OptionalObstacleFields& optional) {
+std::string_view shape_name(runtime::ObstacleShape shape) {
+  return shape == runtime::ObstacleShape::cylinder ? "cylinder" : "box";
+}
+
+// Adds or changes an obstacle, and says what it is now.
+std::string set_obstacle(Simulator& simulator, const ObstacleArguments& given) {
   const ipc::Scene before = simulator.scene();
-  const auto existing = std::ranges::find(before.obstacles, obstacle.name, &runtime::Obstacle::name);
-  const bool exists = existing != before.obstacles.end();
-  obstacle.position.z = optional.altitude ? -*optional.altitude : exists ? existing->position.z : 0.0;
-  obstacle.yaw = optional.heading ? to_radians(*optional.heading) : exists ? existing->yaw : 0.0;
-  obstacle.color = optional.color ? *optional.color : exists ? existing->color : parse_color(default_color);
+  std::string name;
+  if (given.name) {
+    name = *given.name;
+  } else {
+    std::vector<std::string> taken;
+    for (const runtime::Obstacle& obstacle : before.obstacles) {
+      taken.push_back(obstacle.name);
+    }
+    name = unused_name(shape_name(given.shape), taken);
+  }
+  const auto existing = std::ranges::find(before.obstacles, name, &runtime::Obstacle::name);
+  const bool change = existing != before.obstacles.end() && existing->shape == given.shape;
+  runtime::Obstacle obstacle = change ? *existing
+                                      : runtime::Obstacle{.name = name,
+                                                          .shape = given.shape,
+                                                          .position = {},
+                                                          .size = {},
+                                                          .yaw = 0.0,
+                                                          .color = parse_color(default_color)};
+  obstacle.position = {given.north.value_or(obstacle.position.x), given.east.value_or(obstacle.position.y),
+                       given.altitude ? -*given.altitude : obstacle.position.z};
+  obstacle.yaw = given.heading ? to_radians(*given.heading) : obstacle.yaw;
+  obstacle.color = given.color.value_or(obstacle.color);
+  std::array<double*, 3> size{&obstacle.size.x, &obstacle.size.y, &obstacle.size.z};
+  for (std::size_t i = 0; i < 3; ++i) {
+    if (given.size[i]) {
+      *size[i] = *given.size[i];
+    } else if (!change) {
+      throw ToolError{std::format("{} is needed for a new {}.", given.size_names[i], shape_name(given.shape))};
+    }
+  }
   request(simulator, ipc::to_bytes(sim_ctl_set_obstacle{.header = ipc::make_header(SIM_CTL_SET_OBSTACLE),
                                                          .obstacle = ipc::encode_obstacle(obstacle)}));
-  const std::string_view shape = obstacle.shape == runtime::ObstacleShape::cylinder ? "cylinder" : "box";
-  return std::format("{} {} {} at north {}, east {}, altitude {}.", exists ? "Replaced" : "Added", shape,
-                     obstacle.name, meters(obstacle.position.x), meters(obstacle.position.y),
-                     meters(-obstacle.position.z));
+  return std::format("{} {}: {}", change ? "Changed" : "Added", shape_name(obstacle.shape),
+                     describe_obstacle(obstacle).dump());
 }
 
 // -----------------------------------------------------------------------------
@@ -465,12 +539,12 @@ std::string set_obstacle(Simulator& simulator, runtime::Obstacle obstacle, const
 constexpr std::array instance_only{instance_parameter};
 
 constexpr std::array spawn_parameters{
-    Parameter{"name", Type::string, "Unique; letters, digits, - _ .", true},
-    Parameter{"north", Type::number, "m", true},
-    Parameter{"east", Type::number, "m", true},
+    Parameter{"name", Type::string, "Unique; made up if left out"},
+    Parameter{"north", Type::number, "m; default 0"},
+    Parameter{"east", Type::number, "m; default 0"},
     Parameter{"altitude", Type::number, "m above ground; default 0"},
     Parameter{"heading", Type::number, "Degrees clockwise from north; default 0"},
-    Parameter{"rotors", Type::integer, "Even, 4 to 12; default from the simulator"},
+    Parameter{"rotors", Type::integer, "4 quad, 6 hexa, 8 octo, up to 12; default from the simulator"},
     instance_parameter,
 };
 
@@ -479,18 +553,20 @@ constexpr std::array name_parameters{
     instance_parameter,
 };
 
+// Changing an obstacle, what is left out stays as it was: the tools' descriptions
+// say so once rather than every parameter's.
 constexpr Parameter color_parameter{"color", Type::string, "Name like red, or #rrggbb; default gray"};
 constexpr Parameter base_altitude_parameter{"altitude", Type::number, "m, of its base; default 0"};
-// The optional parameters keep their values when an obstacle is moved, which the
-// descriptions' defaults don't say, to keep them short; "move" implies it.
+constexpr Parameter center_north_parameter{"north", Type::number, "m, of its center; default 0"};
+constexpr Parameter center_east_parameter{"east", Type::number, "m, of its center; default 0"};
 
 constexpr std::array box_parameters{
-    Parameter{"name", Type::string, "Unique among obstacles", true},
-    Parameter{"north", Type::number, "m, of its center", true},
-    Parameter{"east", Type::number, "m, of its center", true},
-    Parameter{"length", Type::number, "m, along its heading", true},
-    Parameter{"width", Type::number, "m", true},
-    Parameter{"height", Type::number, "m", true},
+    Parameter{"name", Type::string, "Like wall; made up if left out. An existing name changes that obstacle"},
+    center_north_parameter,
+    center_east_parameter,
+    Parameter{"length", Type::number, "m, along its heading; needed for a new box"},
+    Parameter{"width", Type::number, "m; needed for a new box"},
+    Parameter{"height", Type::number, "m; needed for a new box"},
     Parameter{"heading", Type::number, "Degrees clockwise from north; default 0"},
     base_altitude_parameter,
     color_parameter,
@@ -498,11 +574,11 @@ constexpr std::array box_parameters{
 };
 
 constexpr std::array cylinder_parameters{
-    Parameter{"name", Type::string, "Unique among obstacles", true},
-    Parameter{"north", Type::number, "m, of its center", true},
-    Parameter{"east", Type::number, "m, of its center", true},
-    Parameter{"diameter", Type::number, "m", true},
-    Parameter{"height", Type::number, "m", true},
+    Parameter{"name", Type::string, "Like wall; made up if left out. An existing name changes that obstacle"},
+    center_north_parameter,
+    center_east_parameter,
+    Parameter{"diameter", Type::number, "m; needed for a new cylinder"},
+    Parameter{"height", Type::number, "m; needed for a new cylinder"},
     base_altitude_parameter,
     color_parameter,
     instance_parameter,
@@ -547,7 +623,8 @@ std::vector<Tool> make_tools(const Simulators& simulators) {
 
   tools.push_back({
       .name = "status",
-      .description = "Show a simulator's time, state, vehicles and obstacles.",
+      .description = "Show a simulator's time, state, vehicles and obstacles. Use it to look up their names, "
+                     "positions and SITL sockets.",
       .input_schema = make_schema(instance_only),
       .call =
           [connect, simulators](const Json& json) {
@@ -604,9 +681,9 @@ std::vector<Tool> make_tools(const Simulators& simulators) {
       .call =
           [connect, simulators](const Json& json) {
             const Arguments arguments{json, spawn_parameters};
-            const std::string name = arguments.name();
-            const double north = arguments.required_number("north");
-            const double east = arguments.required_number("east");
+            const std::optional<std::string> given_name = arguments.name();
+            const double north = arguments.number("north").value_or(0.0);
+            const double east = arguments.number("east").value_or(0.0);
             const double altitude = arguments.altitude().value_or(0.0);
             const double heading = arguments.number("heading").value_or(0.0);
             const double rotors = arguments.number("rotors").value_or(0.0);
@@ -615,6 +692,16 @@ std::vector<Tool> make_tools(const Simulators& simulators) {
             }
 
             Simulator simulator = connect(arguments);
+            std::string name;
+            if (given_name) {
+              name = *given_name;
+            } else {
+              std::vector<std::string> taken;
+              for (const ipc::SceneVehicle& vehicle : simulator.scene().vehicles) {
+                taken.push_back(vehicle.name);
+              }
+              name = unused_name("vehicle", taken);
+            }
             sim_ctl_spawn_vehicle message{};
             message.header = ipc::make_header(SIM_CTL_SPAWN_VEHICLE);
             ipc::write_name(name, message.name);
@@ -626,7 +713,8 @@ std::vector<Tool> make_tools(const Simulators& simulators) {
             const sim_ctl_reply reply = simulator.request(ipc::to_bytes(message));
             if (reply.status == SIM_EXISTS) {
               throw ToolError{
-                  std::format("A vehicle named {} exists already. {}", name, vehicle_names(simulator.scene()))};
+                  std::format("A vehicle named {} exists already. {}", in_quotes(name),
+                              vehicle_names(simulator.scene()))};
             }
             if (reply.status != SIM_OK) {
               throw ToolError{std::format("The simulator refused: {}.", reply.message)};
@@ -635,7 +723,7 @@ std::vector<Tool> make_tools(const Simulators& simulators) {
                 "Spawned {} at north {}, east {}, altitude {}, heading {}.\n"
                 "Its SITL socket is {}\n"
                 "The simulation waits until a flight controller connects there.",
-                name, meters(north), meters(east), meters(altitude), to_heading(to_radians(heading)),
+                in_quotes(name), meters(north), meters(east), meters(altitude), to_heading(to_radians(heading)),
                 simulators.vehicle_socket(simulator.instance(), name).native());
           },
   });
@@ -650,52 +738,39 @@ std::vector<Tool> make_tools(const Simulators& simulators) {
             const std::string name = arguments.required_string("name");
             Simulator simulator = connect(arguments);
             remove(simulator, true, name);
-            return std::format("Removed vehicle {}.", name);
+            return std::format("Removed vehicle {}.", in_quotes(name));
           },
   });
 
   tools.push_back({
-      .name = "add_box",
-      .description = "Add a box obstacle, or move the one with this name.",
+.name = "set_box",
+      .description = "Add a box obstacle, or change the one with this name, keeping what is left out.",
       .input_schema = make_schema(box_parameters),
       .call =
           [connect](const Json& json) {
             const Arguments arguments{json, box_parameters};
-            const runtime::Obstacle obstacle{
-                .name = arguments.name(),
-                .shape = runtime::ObstacleShape::box,
-                .position = {arguments.required_number("north"), arguments.required_number("east"), 0.0},
-                .size = {arguments.positive("length"), arguments.positive("width"), arguments.positive("height")},
-            };
-            const OptionalObstacleFields optional{arguments};
+            const ObstacleArguments given{arguments, runtime::ObstacleShape::box};
             Simulator simulator = connect(arguments);
-            return set_obstacle(simulator, obstacle, optional);
+            return set_obstacle(simulator, given);
           },
   });
 
   tools.push_back({
-      .name = "add_cylinder",
-      .description = "Add an upright cylinder obstacle, or move the one with this name.",
+      .name = "set_cylinder",
+      .description = "Add an upright cylinder obstacle, or change the one with this name, keeping what is left out.",
       .input_schema = make_schema(cylinder_parameters),
       .call =
           [connect](const Json& json) {
             const Arguments arguments{json, cylinder_parameters};
-            const double diameter = arguments.positive("diameter");
-            const runtime::Obstacle obstacle{
-                .name = arguments.name(),
-                .shape = runtime::ObstacleShape::cylinder,
-                .position = {arguments.required_number("north"), arguments.required_number("east"), 0.0},
-                .size = {diameter, diameter, arguments.positive("height")},
-            };
-            const OptionalObstacleFields optional{arguments};
+            const ObstacleArguments given{arguments, runtime::ObstacleShape::cylinder};
             Simulator simulator = connect(arguments);
-            return set_obstacle(simulator, obstacle, optional);
+            return set_obstacle(simulator, given);
           },
   });
 
   tools.push_back({
-      .name = "remove_obstacle",
-      .description = "Remove an obstacle.",
+            .name = "remove_obstacle",
+      .description = "Remove an obstacle. status lists them.",
       .input_schema = make_schema(name_parameters),
       .call =
           [connect](const Json& json) {
@@ -703,7 +778,7 @@ std::vector<Tool> make_tools(const Simulators& simulators) {
             const std::string name = arguments.required_string("name");
             Simulator simulator = connect(arguments);
             remove(simulator, false, name);
-            return std::format("Removed obstacle {}.", name);
+            return std::format("Removed obstacle {}.", in_quotes(name));
           },
   });
 

@@ -169,19 +169,19 @@ void test_tools(sim::mcp::Server& server, const std::filesystem::path& root) {
   Client client{server};
 
   Client::Result result = client.call("status");
-  check(result.error && result.text.contains("Several simulators are running: one, two"),
+  check(result.error && result.text.contains(R"(Several simulators are running: "one", "two")"),
         "without an instance, several simulators are named");
   result = client.call("list_instances");
   check(!result.error && result.text.contains(R"("instance":"one")") && result.text.contains(R"("instance":"two")"),
         "the running simulators are listed");
   check(!result.text.contains("stale"), "a directory without a simulator isn't listed");
   result = client.call("status", R"({"instance":"three"})");
-  check(result.error && result.text == "No simulator named three is running. Running: one, two.",
+  check(result.error && result.text == R"(No simulator named "three" is running. Running: "one", "two".)",
         "an unknown instance is refused, naming the running ones");
 
   result = client.call("status", R"({"instance":"one"})");
   const Json status = Json::parse(result.text);
-  check(status.find("state")->as_string() == "running", "a simulator whose flight controllers answer is running");
+  check(status.find("state")->as_string() == "playing", "a simulator whose flight controllers answer is playing");
   check(status.find("waiting_for") == nullptr, "nothing is waited for");
   check(status.find("vehicles")->as_array().at(0).find("controller")->as_bool(), "alpha has a flight controller");
 
@@ -200,7 +200,7 @@ void test_tools(sim::mcp::Server& server, const std::filesystem::path& root) {
         "the status describes vehicles in friendly units, and where a flight controller connects");
   check(!result.text.contains("alpha.sock"), "a vehicle with a flight controller doesn't need its socket");
   result = client.call("spawn_vehicle", R"({"instance":"one","name":"bravo","north":0,"east":0})");
-  check(result.error && result.text == "A vehicle named bravo exists already. Vehicles: alpha, bravo.",
+  check(result.error && result.text == R"(A vehicle named "bravo" exists already. Vehicles: "alpha", "bravo".)",
         "a taken name is refused, naming the vehicles");
   result = client.call("spawn_vehicle", R"({"instance":"one","name":"charlie","north":0,"east":0,"rotors":5})");
   check(result.error && result.text.contains("rotors must be even"), "an odd rotor count is refused");
@@ -209,8 +209,13 @@ void test_tools(sim::mcp::Server& server, const std::filesystem::path& root) {
   result = client.call("spawn_vehicle", R"({"instance":"one","name":"charlie","x":0,"y":0})");
   check(result.error && result.text.starts_with("Unknown argument x. Arguments: name, north"),
         "unknown arguments are refused, naming the right ones");
-  result = client.call("spawn_vehicle", R"({"instance":"one","name":"charlie","north":0})");
-  check(result.error && result.text == "Missing argument east.", "missing arguments are named");
+  result = client.call("remove_vehicle", R"({"instance":"one"})");
+  check(result.error && result.text == "Missing argument name.", "missing arguments are named");
+  result = client.call("spawn_vehicle", R"({"instance":"one","north":2})");
+  check(!result.error && result.text.starts_with(R"(Spawned "vehicle1" at north 2, east 0)"),
+        "a vehicle without a name is given one");
+  check(!client.call("remove_vehicle", R"({"instance":"one","name":"vehicle1"})").error,
+        "a vehicle is removed by the name it was given");
   result = client.call("spawn_vehicle", R"({"instance":"one","name":"charlie","north":"x","east":0})");
   check(result.error && result.text == "north must be a number.", "a number that isn't is refused");
 
@@ -220,48 +225,63 @@ void test_tools(sim::mcp::Server& server, const std::filesystem::path& root) {
         "a paused simulator says so");
   result = client.call("play", R"({"instance":"one"})");
   check(!result.error && result.text == "Playing.\nThe simulation waits until these vehicles have a flight "
-                                        "controller: bravo.",
+                                        "controller: \"bravo\".",
         "playing says what the simulation waits for");
   result = client.call("reset", R"({"instance":"one"})");
   check(!result.error && result.text.starts_with("Reset."), "resetting");
 
   result = client.call("remove_vehicle", R"({"instance":"one","name":"charlie"})");
-  check(result.error && result.text == "No vehicle named charlie. Vehicles: alpha, bravo.",
+  check(result.error && result.text == R"(No vehicle named "charlie". Vehicles: "alpha", "bravo".)",
         "removing an unknown vehicle names the vehicles");
   result = client.call("remove_vehicle", R"({"instance":"one","name":"bravo"})");
-  check(!result.error && result.text == "Removed vehicle bravo.", "removing a vehicle");
-  check(Json::parse(client.call("status", R"({"instance":"one"})").text).find("state")->as_string() == "running",
-        "removing the vehicle waited for lets the simulation run");
+  check(!result.error && result.text == R"(Removed vehicle "bravo".)", "removing a vehicle");
+  check(Json::parse(client.call("status", R"({"instance":"one"})").text).find("state")->as_string() == "playing",
+        "removing the vehicle waited for lets the simulation play");
 
-  result = client.call("add_box", R"({"instance":"one","name":"wall","north":5,"east":"-1.5","length":0.3,)"
+  result = client.call("set_box", R"({"instance":"one","name":"wall","north":5,"east":"-1.5","length":0.3,)"
                                   R"("width":6,"height":3,"heading":10,"color":"Red"})");
-  check(!result.error && result.text == "Added box wall at north 5, east -1.5, altitude 0.",
-        "adding a box, with a number as a string");
-  result = client.call("add_box", R"({"instance":"one","name":"wall","north":6,"east":0,"length":0.3,"width":6,)"
-                                  R"("height":3})");
-  check(!result.error && result.text.starts_with("Replaced box wall at north 6"), "moving a box");
-  result = client.call("add_cylinder", R"({"instance":"one","name":"pole","north":3,"east":3,"diameter":0.4,)"
+  check(!result.error && result.text == R"(Added box: {"name":"wall","shape":"box","north":5,"east":-1.5,)"
+                                        R"("altitude":0,"length":0.3,"width":6,"height":3,"heading":10,"color":"red"})",
+        "adding a box, with a number as a string, says what it is");
+  result = client.call("set_box", R"({"instance":"one","name":"wall","north":6,"east":0})");
+  check(!result.error && result.text.starts_with(R"(Changed box: {"name":"wall","shape":"box","north":6,)"),
+        "moving a box");
+  result = client.call("set_box", R"({"instance":"one","name":"crate","north":1})");
+  check(result.error && result.text == "length is needed for a new box.", "a new box needs its size");
+  result = client.call("set_box", R"({"instance":"one","length":1,"width":1,"height":1})");
+  check(!result.error && result.text.starts_with(R"(Added box: {"name":"box1",)"),
+        "a box without a name is given one");
+  check(!client.call("remove_obstacle", R"({"instance":"one","name":"box1"})").error,
+        "an obstacle is removed by the name it was given");
+  result = client.call("set_cylinder", R"({"instance":"one","name":"pole","north":3,"east":3,"diameter":0.4,)"
                                        R"("height":4,"altitude":1,"color":"#3366CC"})");
-  check(!result.error && result.text.starts_with("Added cylinder pole"), "adding a cylinder");
+  check(!result.error && result.text.starts_with("Added cylinder"), "adding a cylinder");
+  result = client.call("set_cylinder", R"({"instance":"one","name":"wall","diameter":1})");
+  check(result.error && result.text == "height is needed for a new cylinder.",
+        "a cylinder replacing a box needs its whole size");
   result = client.call("status", R"({"instance":"one"})");
   check(result.text.contains(R"({"name":"wall","shape":"box","north":6,"east":0,"altitude":0,"length":0.3,)"
                              R"("width":6,"height":3,"heading":10,"color":"red"})"),
-        "a moved box keeps the heading and color it wasn't given");
+        "a moved box keeps the size, heading and color it wasn't given");
   check(result.text.contains(R"({"name":"pole","shape":"cylinder","north":3,"east":3,"altitude":1,"diameter":0.4,)"
                              R"("height":4,"color":"#3366cc"})"),
         "a cylinder is described with its diameter, and its color as given");
-  result = client.call("add_box", R"({"instance":"one","name":"b","north":0,"east":0,"length":0,"width":1,)"
+  result = client.call("set_box", R"({"instance":"one","name":"b","north":0,"east":0,"length":0,"width":1,)"
                                   R"("height":1})");
   check(result.error && result.text == "length must be more than 0.", "an empty box is refused");
-  result = client.call("add_cylinder", R"({"instance":"one","name":"c","north":0,"east":0,"diameter":1,)"
+  result = client.call("set_cylinder", R"({"instance":"one","name":"c","north":0,"east":0,"diameter":1,)"
                                        R"("height":1,"color":"mauve"})");
   check(result.error && result.text.starts_with("Unknown color mauve. Use #rrggbb or one of: red,"),
         "an unknown color is refused, naming the known ones");
   result = client.call("remove_obstacle", R"({"instance":"one","name":"pole"})");
-  check(!result.error && result.text == "Removed obstacle pole.", "removing an obstacle");
+  check(!result.error && result.text == R"(Removed obstacle "pole".)", "removing an obstacle");
   result = client.call("remove_obstacle", R"({"instance":"one","name":"pole"})");
-  check(result.error && result.text == "No obstacle named pole. Obstacles: wall.",
+  check(result.error && result.text == R"(No obstacle named "pole". Obstacles: "wall".)",
         "removing an unknown obstacle names the obstacles");
+
+  result = client.call("pause", R"({"instance":"two simulator"})");
+  check(result.error && result.text == R"(No simulator named "two simulator" is running. Running: "one", "two".)",
+        "instance names must match exactly");
 
   result = client.call("status", R"({"instance":"two","extra":null})");
   check(result.error && result.text.starts_with("Unknown argument extra"), "even null unknown arguments are refused");

@@ -18,7 +18,9 @@ namespace sim::mcp {
 inline constexpr std::string_view instructions =
     "Controls running multirotor simulators. Positions are meters north, east and altitude above ground. "
     "Headings are degrees clockwise from north. instance can be left out when only one simulator runs. "
-    "The simulation only advances while every vehicle has a flight controller connected.";
+    "The simulation only advances while every vehicle has a flight controller connected. "
+    "These tools can't fly vehicles; their flight controllers do. "
+    "Look up names, positions and SITL sockets with status rather than asking the user.";
 
 struct Tool {
   std::string name;
