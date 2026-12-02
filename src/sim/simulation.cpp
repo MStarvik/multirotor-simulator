@@ -7,6 +7,9 @@
 #include <Jolt/Core/JobSystemSingleThreaded.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Body/BodyFilter.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CylinderShape.h>
@@ -18,6 +21,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 #include <string>
@@ -137,6 +141,9 @@ class SupportListener final : public JPH::ContactListener {
   std::unordered_set<std::uint32_t> supported_;
 };
 
+// Jolt's cylinders stand along y; this stands them along z.
+JPH::Quat along_z() { return JPH::Quat::sRotation(JPH::Vec3::sAxisX(), 0.5f * std::numbers::pi_v<float>); }
+
 // Jolt's collision shapes are rounded by a convex radius, which must fit inside
 // them. Thin parts get a small one.
 constexpr float convex_radius = 0.001f;  // m
@@ -150,8 +157,6 @@ JPH::RefConst<JPH::Shape> make_vehicle_shape(const MultirotorModel& model) {
                     new JPH::BoxShape{to_jolt(geometry.hub_half_extents), convex_radius});
 
   constexpr float disc_half_thickness = 0.002f;  // m
-  // Jolt's cylinders stand along y; this lays them flat, along body z.
-  const JPH::Quat flat = JPH::Quat::sRotation(JPH::Vec3::sAxisX(), 0.5f * std::numbers::pi_v<float>);
   for (const Rotor& rotor : model.rotors) {
     const Vec3& p = rotor.position;
     const double reach = std::hypot(p.x, p.y);
@@ -159,7 +164,7 @@ JPH::RefConst<JPH::Shape> make_vehicle_shape(const MultirotorModel& model) {
     compound.AddShape(to_jolt(0.5 * p), JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), arm_yaw),
                       new JPH::BoxShape{to_jolt(Vec3{0.5 * reach, geometry.arm_half_width, geometry.arm_half_width}),
                                         convex_radius});
-    compound.AddShape(to_jolt(p + Vec3{0.0, 0.0, -geometry.propeller_height}), flat,
+    compound.AddShape(to_jolt(p + Vec3{0.0, 0.0, -geometry.propeller_height}), along_z(),
                       new JPH::CylinderShape{disc_half_thickness,
                                              static_cast<float>(model.propulsion.propeller_radius), convex_radius});
   }
@@ -175,9 +180,48 @@ JPH::RefConst<JPH::Shape> make_vehicle_shape(const MultirotorModel& model) {
   return centered.Create().Get();
 }
 
+void validate(const ObstacleGeometry& obstacle) {
+  const Vec3& size = obstacle.size;
+  const bool positive = size.x > 0.0 && size.z > 0.0 && (obstacle.shape == ObstacleShape::cylinder || size.y > 0.0);
+  if (!is_finite(obstacle.position) || !is_finite(size) || !std::isfinite(obstacle.yaw) || !positive) {
+    throw std::invalid_argument{"an obstacle's position, size and yaw must be finite, and its size positive"};
+  }
+}
+
+// The obstacle's shape, centered on the body's origin, and where that origin is.
+struct PlacedShape {
+  JPH::RefConst<JPH::Shape> shape;
+  JPH::RVec3 position;
+  JPH::Quat rotation;
+};
+
+PlacedShape make_obstacle_shape(const ObstacleGeometry& obstacle) {
+  const Vec3& size = obstacle.size;
+  const JPH::RVec3 center = to_jolt_position(obstacle.position + Vec3{0.0, 0.0, -0.5 * size.z});  // Up is -z.
+  const JPH::Quat heading = JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), static_cast<float>(obstacle.yaw));
+  // The rounding must fit inside the shape; Jolt's default suits all but thin ones.
+  const auto rounding = [](double smallest_half_extent) {
+    return std::min(JPH::cDefaultConvexRadius, static_cast<float>(smallest_half_extent));
+  };
+  switch (obstacle.shape) {
+    case ObstacleShape::box: {
+      const Vec3 half = 0.5 * size;
+      return {new JPH::BoxShape{to_jolt(half), rounding(std::min({half.x, half.y, half.z}))}, center, heading};
+    }
+    case ObstacleShape::cylinder: {
+      const double half_height = 0.5 * size.z;
+      const double radius = 0.5 * size.x;
+      return {new JPH::CylinderShape{static_cast<float>(half_height), static_cast<float>(radius),
+                                     rounding(std::min(half_height, radius))},
+              center, heading * along_z()};
+    }
+  }
+  throw std::invalid_argument{"unknown obstacle shape"};
+}
+
 }  // namespace
 
-// Jolt's world: the ground and one body per vehicle.
+// Jolt's world: the ground, one body per obstacle and one per vehicle.
 struct Simulation::Physics {
   static constexpr JPH::uint max_bodies = 4096;
   static constexpr JPH::uint max_body_pairs = 16384;
@@ -202,7 +246,7 @@ struct Simulation::Physics {
                                      JPH::RVec3::sZero(), JPH::Quat::sIdentity(), JPH::EMotionType::Static,
                                      layers::still};
     ground.mFriction = friction;
-    bodies().CreateAndAddBody(ground, JPH::EActivation::DontActivate);
+    ground_body = bodies().CreateAndAddBody(ground, JPH::EActivation::DontActivate);
   }
 
   JPH::BodyInterface& bodies() { return system.GetBodyInterfaceNoLock(); }
@@ -215,6 +259,7 @@ struct Simulation::Physics {
   JPH::JobSystemSingleThreaded jobs{JPH::cMaxPhysicsJobs};
   JPH::TempAllocatorImplWithMallocFallback temp_allocator{1024 * 1024};
   JPH::PhysicsSystem system;
+  JPH::BodyID ground_body;
 };
 
 Vehicle::Vehicle(MultirotorModel model, const VehicleState& initial_state, double step_size,
@@ -234,7 +279,6 @@ void Vehicle::reset() {
   state_ = initial_state_;
   commands_ = {};
   sensors_.reset(seed_);
-  sensors_.sample(state_, 0);
 }
 
 Vehicle::Wrench Vehicle::update_forces() {
@@ -282,6 +326,7 @@ Simulation& Simulation::operator=(Simulation&&) noexcept = default;
 std::size_t Simulation::add_vehicle(MultirotorModel model, const VehicleState& initial_state) {
   Vehicle vehicle{std::move(model), initial_state, step_size_, mix(seed_ ^ mix(vehicles_added_))};
   add_body(vehicle);
+  lift_out_of_obstacles(vehicle);
   ++vehicles_added_;
   vehicle.sensors_.sample(vehicle.state_, 0);
   vehicles_.push_back(std::move(vehicle));
@@ -327,11 +372,95 @@ void Simulation::add_body(Vehicle& vehicle) {
   vehicle.state_ = initial;
 }
 
+// Lifts the vehicle onto the top of any obstacle it is inside, as add_body does
+// onto the ground. Only its current state changes, not where a reset puts it,
+// since the obstacle may not be there by then.
+void Simulation::lift_out_of_obstacles(Vehicle& vehicle) {
+  // Deeper than a vehicle resting on something sinks into it.
+  constexpr float overlap_tolerance = 0.01f;  // m
+  constexpr int max_lifts = 16;               // Onto a stack of obstacles, one at a time.
+
+  JPH::BodyInterface& bodies = physics_->bodies();
+  const JPH::BodyID id{vehicle.body_};
+  const JPH::TransformedShape shape = bodies.GetTransformedShape(id);
+  const JPH::SpecifiedBroadPhaseLayerFilter still_broad_phase{JPH::BroadPhaseLayer{layers::still}};
+  const JPH::SpecifiedObjectLayerFilter still_objects{layers::still};
+  const JPH::IgnoreSingleBodyFilter not_ground{physics_->ground_body};
+  for (int lift = 0; lift < max_lifts; ++lift) {
+    const JPH::RMat44 transform = bodies.GetCenterOfMassTransform(id);
+    JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
+    physics_->system.GetNarrowPhaseQuery().CollideShape(shape.mShape, JPH::Vec3::sOne(), transform,
+                                                        JPH::CollideShapeSettings{}, transform.GetTranslation(), hits,
+                                                        still_broad_phase, still_objects, not_ground);
+    double top = std::numeric_limits<double>::infinity();  // Up is -z.
+    for (const JPH::CollideShapeResult& hit : hits.mHits) {
+      if (hit.mPenetrationDepth > overlap_tolerance) {
+        top = std::min(top, static_cast<double>(bodies.GetTransformedShape(hit.mBodyID2).GetWorldSpaceBounds().mMin.GetZ()));
+      }
+    }
+    if (std::isinf(top)) {
+      return;
+    }
+    // How far the vehicle reaches below its center of mass, as in add_body.
+    const double reach_down = shape.mShape->GetWorldSpaceBounds(transform, JPH::Vec3::sOne()).mMax.GetZ() -
+                              transform.GetTranslation().GetZ();
+    VehicleState& state = vehicle.state_;
+    state.position.z = top - reach_down;
+    state.on_ground = true;
+    bodies.SetPosition(id, to_jolt_position(state.position), JPH::EActivation::Activate);
+  }
+}
+
 void Simulation::remove_vehicle(std::size_t vehicle) {
-  const JPH::BodyID id{vehicles_.at(vehicle).body_};
+  remove_body(vehicles_.at(vehicle).body_);
+  vehicles_.erase(vehicles_.begin() + static_cast<std::ptrdiff_t>(vehicle));
+}
+
+std::size_t Simulation::add_obstacle(const ObstacleGeometry& obstacle) {
+  validate(obstacle);
+  obstacle_bodies_.push_back(add_body(obstacle));
+  obstacles_.push_back(obstacle);
+  for (Vehicle& vehicle : vehicles_) {
+    lift_out_of_obstacles(vehicle);
+  }
+  return obstacles_.size() - 1;
+}
+
+// Replaces the body: Jolt can move a static body, but not resize its shape.
+void Simulation::set_obstacle(std::size_t obstacle, const ObstacleGeometry& geometry) {
+  validate(geometry);
+  std::uint32_t& body = obstacle_bodies_.at(obstacle);
+  remove_body(body);
+  body = add_body(geometry);
+  obstacles_[obstacle] = geometry;
+  for (Vehicle& vehicle : vehicles_) {
+    lift_out_of_obstacles(vehicle);
+  }
+}
+
+void Simulation::remove_obstacle(std::size_t obstacle) {
+  remove_body(obstacle_bodies_.at(obstacle));
+  const auto offset = static_cast<std::ptrdiff_t>(obstacle);
+  obstacle_bodies_.erase(obstacle_bodies_.begin() + offset);
+  obstacles_.erase(obstacles_.begin() + offset);
+}
+
+std::uint32_t Simulation::add_body(const ObstacleGeometry& obstacle) {
+  const PlacedShape placed = make_obstacle_shape(obstacle);
+  JPH::BodyCreationSettings body{placed.shape, placed.position, placed.rotation, JPH::EMotionType::Static,
+                                 layers::still};
+  body.mFriction = Physics::friction;
+  const JPH::BodyID id = physics_->bodies().CreateAndAddBody(body, JPH::EActivation::DontActivate);
+  if (id.IsInvalid()) {
+    throw std::length_error{"too many bodies in the simulation"};
+  }
+  return id.GetIndexAndSequenceNumber();
+}
+
+void Simulation::remove_body(std::uint32_t body) {
+  const JPH::BodyID id{body};
   physics_->bodies().RemoveBody(id);
   physics_->bodies().DestroyBody(id);
-  vehicles_.erase(vehicles_.begin() + static_cast<std::ptrdiff_t>(vehicle));
 }
 
 void Simulation::set_motor_commands(std::size_t vehicle, const MotorCommands& commands) {
@@ -373,9 +502,14 @@ void Simulation::step() {
 void Simulation::reset() {
   steps_ = 0;
   physics_ = std::make_unique<Physics>();
+  for (std::size_t i = 0; i < obstacles_.size(); ++i) {
+    obstacle_bodies_[i] = add_body(obstacles_[i]);
+  }
   for (Vehicle& vehicle : vehicles_) {
-    add_body(vehicle);
     vehicle.reset();
+    add_body(vehicle);
+    lift_out_of_obstacles(vehicle);
+    vehicle.sensors_.sample(vehicle.state_, 0);
   }
 }
 

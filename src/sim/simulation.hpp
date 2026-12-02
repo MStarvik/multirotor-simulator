@@ -9,6 +9,7 @@
 
 #include "sim/math.hpp"
 #include "sim/multirotor.hpp"
+#include "sim/obstacle.hpp"
 #include "sim/sensors.hpp"
 #include "sim/vehicle_state.hpp"
 
@@ -51,7 +52,7 @@ class Vehicle {
 };
 
 // Any number of vehicles over flat ground, advanced together in fixed steps.
-// Vehicles collide with the ground and with each other.
+// Vehicles collide with the ground, with obstacles and with each other.
 //
 // This is the whole simulation: it knows nothing about wall-clock time, threads,
 // or rendering, so it runs identically headless, in a viewer, or in tests.
@@ -72,6 +73,15 @@ class Simulation {
   std::size_t add_vehicle(MultirotorModel model, const VehicleState& initial_state = {});
   void remove_vehicle(std::size_t vehicle);
 
+  // Obstacles are numbered like vehicles. Changing one moves or reshapes it in
+  // place. Reset leaves them as they are. A vehicle found inside an obstacle,
+  // when either is placed or on reset, is lifted onto its top. All throw
+  // std::invalid_argument for a size that isn't positive or anything that isn't
+  // finite.
+  std::size_t add_obstacle(const ObstacleGeometry& obstacle);
+  void set_obstacle(std::size_t obstacle, const ObstacleGeometry& geometry);
+  void remove_obstacle(std::size_t obstacle);
+
   // Commands applied from the next step on, until replaced.
   void set_motor_commands(std::size_t vehicle, const MotorCommands& commands);
 
@@ -84,17 +94,23 @@ class Simulation {
   [[nodiscard]] double time() const { return static_cast<double>(steps_) * step_size_; }
   [[nodiscard]] double step_size() const { return step_size_; }
   [[nodiscard]] std::span<const Vehicle> vehicles() const { return vehicles_; }
+  [[nodiscard]] std::span<const ObstacleGeometry> obstacles() const { return obstacles_; }
 
  private:
   struct Physics;  // The rigid bodies, kept out of this header.
 
   void add_body(Vehicle& vehicle);
+  [[nodiscard]] std::uint32_t add_body(const ObstacleGeometry& obstacle);
+  void remove_body(std::uint32_t body);
+  void lift_out_of_obstacles(Vehicle& vehicle);
 
   double step_size_;
   std::uint64_t seed_;
   std::uint64_t steps_ = 0;  // Counting steps avoids drift from summing step sizes.
   std::uint64_t vehicles_added_ = 0;
   std::vector<Vehicle> vehicles_;
+  std::vector<ObstacleGeometry> obstacles_;
+  std::vector<std::uint32_t> obstacle_bodies_;  // The physics body of each obstacle.
   std::unique_ptr<Physics> physics_;
 };
 

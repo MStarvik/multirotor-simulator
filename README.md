@@ -136,10 +136,9 @@ waits for one.
 Vehicles start on the ground in a row heading east from the origin, a couple of
 meters apart, and more can be added and removed while the simulator runs, with
 `multirotor-sim-ctl` or any client of the simulator socket. They collide with the
-ground and with each other, but not yet with obstacles, which are only shown for
-now. Each waits for
-its own flight controller, so the simulation doesn't start until every one has
-connected, and with `--unpaced`, a simulator without vehicles waits for one.
+ground, with obstacles and with each other. Each waits for its own flight
+controller, so the simulation doesn't start until every one has connected, and
+with `--unpaced`, a simulator without vehicles waits for one.
 
 Each simulator keeps its sockets in a directory of its own, named by `--instance`:
 

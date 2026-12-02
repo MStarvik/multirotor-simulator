@@ -51,7 +51,7 @@ Commands:
   remove NAME           remove a vehicle
   obstacle NAME box|cylinder [options]
                         add an obstacle, or move or change the one with that
-                        name; for now only shown, not collided with:
+                        name; a vehicle inside it is lifted onto it:
       --at N,E[,D]        the center of its base, m (default: 0,0,0)
       --size L,W,H        box: length along its heading, width and height;
                           cylinder: diameter, ignored, height (default: 1,1,1)

@@ -239,9 +239,14 @@ CommandResult SimRunner::apply(const Command& command) {
           [&](const SetObstacle& c) -> CommandResult { return set_obstacle(c.obstacle); },
           [&](const RemoveObstacle& c) -> CommandResult {
             auto obstacles = std::make_shared<Obstacles>(*obstacles_);
-            if (std::erase_if(obstacles->obstacles, [&](const Obstacle& o) { return o.name == c.name; }) == 0) {
+            const auto found = std::ranges::find(obstacles->obstacles, c.name, &Obstacle::name);
+            if (found == obstacles->obstacles.end()) {
               return {Status::not_found, std::format("there is no obstacle named '{}'", c.name)};
             }
+            // The simulation numbers its obstacles in the same order.
+            const auto index = found - obstacles->obstacles.begin();
+            simulation_.remove_obstacle(static_cast<std::size_t>(index));
+            obstacles->obstacles.erase(found);
             ++obstacles->version;
             obstacles_ = std::move(obstacles);
             return {};
@@ -256,20 +261,23 @@ CommandResult SimRunner::set_obstacle(const Obstacle& obstacle) {
                                          "not starting with '.'",
                                          obstacle.name, max_name_length)};
   }
-  const Vec3& size = obstacle.size;
-  const bool positive = size.x > 0.0 && size.z > 0.0 && (obstacle.shape == ObstacleShape::cylinder || size.y > 0.0);
-  if (!is_finite(obstacle.position) || !is_finite(size) || !std::isfinite(obstacle.yaw) || !positive) {
-    return {Status::invalid, "an obstacle's position, size and yaw must be finite, and its size positive"};
-  }
 
   auto obstacles = std::make_shared<Obstacles>(*obstacles_);
   const auto existing = std::ranges::find(obstacles->obstacles, obstacle.name, &Obstacle::name);
-  if (existing != obstacles->obstacles.end()) {
-    *existing = obstacle;
-  } else if (obstacles->obstacles.size() >= max_obstacles) {
+  if (existing == obstacles->obstacles.end() && obstacles->obstacles.size() >= max_obstacles) {
     return {Status::invalid, std::format("there can be at most {} obstacles", max_obstacles)};
-  } else {
-    obstacles->obstacles.push_back(obstacle);
+  }
+  // The simulation checks the geometry, and numbers its obstacles in the same order.
+  try {
+    if (existing != obstacles->obstacles.end()) {
+      simulation_.set_obstacle(static_cast<std::size_t>(existing - obstacles->obstacles.begin()), obstacle.geometry());
+      *existing = obstacle;
+    } else {
+      simulation_.add_obstacle(obstacle.geometry());
+      obstacles->obstacles.push_back(obstacle);
+    }
+  } catch (const std::invalid_argument& error) {
+    return {Status::invalid, error.what()};
   }
   ++obstacles->version;
   obstacles_ = std::move(obstacles);

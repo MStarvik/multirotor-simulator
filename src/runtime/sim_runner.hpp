@@ -43,9 +43,9 @@ struct Roster {
   std::vector<VehicleSpec> vehicles;
 };
 
-enum class ObstacleShape { box, cylinder };
+using ObstacleShape = sim::ObstacleShape;
 
-// Something in the way, which for now is only shown: vehicles fly through it.
+// Something in the way, which vehicles collide with.
 struct Obstacle {
   std::string name;  // Unique among the obstacles.
   ObstacleShape shape = ObstacleShape::box;
@@ -55,6 +55,10 @@ struct Obstacle {
   Vec3 size{1.0, 1.0, 1.0};
   double yaw = 0.0;  // Heading, rad clockwise from north.
   std::array<float, 3> color{0.55f, 0.55f, 0.58f};  // Linear RGB.
+
+  [[nodiscard]] ObstacleGeometry geometry() const {
+    return {.shape = shape, .position = position, .size = size, .yaw = yaw};
+  }
 };
 
 // Replaced, never changed, when obstacles come, go or move, so snapshots share it.

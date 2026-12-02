@@ -99,8 +99,8 @@ exists once the reply is sent. Like every vehicle, it holds the whole simulation
 until its flight controller connects.
 
 **Obstacles** are boxes and upright cylinders that stay until removed (also after
-the client that added them disconnects). For now they are only shown; vehicles fly
-through them. A `sim_obstacle` (112 bytes) has a `name`, unique among obstacles and
+the client that added them disconnects). Vehicles collide with them; a vehicle
+found inside one, when either is placed or on reset, is lifted onto its top. A `sim_obstacle` (112 bytes) has a `name`, unique among obstacles and
 valid like a vehicle's; a `shape` (`SIM_OBSTACLE_BOX` or `SIM_OBSTACLE_CYLINDER`);
 the `position[3]` of the center of its base; its `size[3]`, which for a box is its
 length along its heading, width and height, and for a cylinder its diameter, an
