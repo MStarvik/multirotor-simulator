@@ -70,10 +70,10 @@ std::string join(const std::vector<std::string>& names) {
   return joined;
 }
 
-// The first of prefix1, prefix2, ... that isn't taken, for something the model
-// didn't name.
-std::string unused_name(std::string_view prefix, const std::vector<std::string>& taken) {
-  for (std::size_t n = 1;; ++n) {
+// The first of prefix<first>, prefix<first + 1>, ... that isn't taken, for
+// something the model didn't name.
+std::string unused_name(std::string_view prefix, const std::vector<std::string>& taken, std::size_t first = 1) {
+  for (std::size_t n = first;; ++n) {
     std::string name = std::format("{}{}", prefix, n);
     if (!std::ranges::contains(taken, name)) {
       return name;
@@ -700,7 +700,7 @@ std::vector<Tool> make_tools(const Simulators& simulators) {
               for (const ipc::SceneVehicle& vehicle : simulator.scene().vehicles) {
                 taken.push_back(vehicle.name);
               }
-              name = unused_name("vehicle", taken);
+              name = unused_name("drone", taken, 0);  // As the simulator names its vehicles.
             }
             sim_ctl_spawn_vehicle message{};
             message.header = ipc::make_header(SIM_CTL_SPAWN_VEHICLE);

@@ -212,9 +212,9 @@ void test_tools(sim::mcp::Server& server, const std::filesystem::path& root) {
   result = client.call("remove_vehicle", R"({"instance":"one"})");
   check(result.error && result.text == "Missing argument name.", "missing arguments are named");
   result = client.call("spawn_vehicle", R"({"instance":"one","north":2})");
-  check(!result.error && result.text.starts_with(R"(Spawned "vehicle1" at north 2, east 0)"),
+  check(!result.error && result.text.starts_with(R"(Spawned "drone0" at north 2, east 0)"),
         "a vehicle without a name is given one");
-  check(!client.call("remove_vehicle", R"({"instance":"one","name":"vehicle1"})").error,
+  check(!client.call("remove_vehicle", R"({"instance":"one","name":"drone0"})").error,
         "a vehicle is removed by the name it was given");
   result = client.call("spawn_vehicle", R"({"instance":"one","name":"charlie","north":"x","east":0})");
   check(result.error && result.text == "north must be a number.", "a number that isn't is refused");
