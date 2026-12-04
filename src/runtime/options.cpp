@@ -62,9 +62,16 @@ Recorder:
   --size WxH          video size in pixels (default: 1280x720)
   --fps N             frames per second of simulated time (default: 30)
 
-Pilot:
+Pilot: flies with the sticks of a joystick, such as an RC transmitter in USB
+joystick mode, when one is connected and its throttle has been all the way down;
+else with the viewer's keys.
   --demo              fly the demo flight (take off, hover, fly forward, hover)
-                      instead of the sticks, printing the state every second
+                      instead, printing the state every second
+  --joystick-device PATH  the joystick's evdev device (default: the first one in
+                      /dev/input/by-id)
+  --channel-order ORDER  which sticks the joystick's first four axes are:
+                      aileron, elevator, throttle and rudder, in the order the
+                      transmitter sends them (default: TAER)
 
   --help              show this help
 )";
@@ -191,6 +198,10 @@ std::optional<Options> parse_options(std::span<char* const> args) {
       options.unpaced = true;
     } else if (option == "--demo") {
       options.demo = true;
+    } else if (option == "--joystick-device") {
+      options.joystick_device = value();
+    } else if (option == "--channel-order") {
+      options.channel_order = value();
     } else if (option == "--camera-distance") {
       options.camera_distance = parse_number<double>(option, value());
     } else if (option == "--follow") {

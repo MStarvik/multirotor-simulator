@@ -42,6 +42,10 @@ struct Options {
   // Recorder: the length of the video (default: 10).
   std::optional<double> duration;
   bool demo = false;  // Pilot: fly the demo flight instead of the sticks.
+  // Pilot: the joystick it flies with when one is connected; empty for the first
+  // found.
+  std::filesystem::path joystick_device;
+  std::string channel_order = "TAER";  // Pilot: the joystick's first four axes, of AETR.
   std::filesystem::path output;  // Recorder only: the video file to write.
   std::uint32_t frame_rate = 30;  // Recorder only.
   std::uint32_t width = 1280;     // Recorder only: video size in pixels.

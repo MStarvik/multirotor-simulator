@@ -10,6 +10,7 @@
 #include <format>
 #include <memory>
 #include <numbers>
+#include <optional>
 #include <print>
 #include <stdexcept>
 #include <string>
@@ -25,13 +26,16 @@
 
 #include "control/attitude_controller.hpp"
 #include "ipc/unix_socket.hpp"
+#include "pilot/joystick.hpp"
 #include "runtime/options.hpp"
 
 // A flight controller for the vehicles named by the options, over their SITL sockets
 // (see multirotor_sim/sitl.h): the attitude controller in src/control, flown with the
-// sticks the simulator passes on, such as a viewer's keyboard, or with --demo a
-// scripted flight. Waits for the simulator if it isn't running yet, and exits once
-// every vehicle's socket has closed, as when the simulator exits.
+// sticks of a joystick, such as an RC transmitter, when one is connected and its
+// throttle has been idle, else those the simulator passes on, such as a viewer's
+// keyboard; or with --demo a scripted flight. Waits for the simulator if it isn't
+// running yet, and exits once every vehicle's socket has closed, as when the
+// simulator exits.
 //
 // With --demo, prints the state of each vehicle once per simulated second, and exits
 // with failure if the state stops being finite.
@@ -138,8 +142,9 @@ void print_state(double time, const VehicleState& state, double pressure, const 
 }
 
 // Answers one sensors message. Returns false if the vehicle's state has diverged.
+// `joystick` is the joystick's sticks, when it flies.
 bool fly(Vehicle& vehicle, const sim_sitl_sensors& sensors, const runtime::Options& options,
-         std::size_t name_width) {
+         const std::optional<runtime::PilotInput>& joystick, std::size_t name_width) {
   const VehicleState truth{
       .position = to_vec3(sensors.truth.position),
       .velocity = to_vec3(sensors.truth.velocity),
@@ -166,10 +171,14 @@ bool fly(Vehicle& vehicle, const sim_sitl_sensors& sensors, const runtime::Optio
   if ((sensors.flags & SIM_SITL_RESET) != 0) {
     vehicle.controller->reset();
   }
-  vehicle.controller->set_pilot_input(
-      options.demo ? demo_input(time)
-                   : runtime::PilotInput{.roll = sensors.pilot[0], .pitch = sensors.pilot[1],
+  if (options.demo) {
+    vehicle.controller->set_pilot_input(demo_input(time));
+  } else if (joystick) {
+    vehicle.controller->set_pilot_input(*joystick);
+  } else {
+    vehicle.controller->set_pilot_input({.roll = sensors.pilot[0], .pitch = sensors.pilot[1],
                                          .yaw = sensors.pilot[2], .throttle = sensors.pilot[3]});
+  }
   const MotorCommands commands = vehicle.controller
                                      ->update({
                                          .step = sensors.time_ns / vehicle.step_ns,
@@ -190,6 +199,11 @@ bool fly(Vehicle& vehicle, const sim_sitl_sensors& sensors, const runtime::Optio
 }
 
 int run(const runtime::Options& options) {
+  std::optional<pilot::JoystickWatcher> joystick;
+  if (!options.demo) {
+    joystick.emplace(options.joystick_device, options.channel_order);
+  }
+
   std::vector<Vehicle> vehicles;
   for (const std::string& name : options.vehicles) {
     vehicles.push_back({.name = name,
@@ -215,8 +229,18 @@ int run(const runtime::Options& options) {
     for (const Vehicle& vehicle : vehicles) {
       entries.push_back({.fd = vehicle.fd.get(), .events = POLLIN, .revents = 0});  // Ignored if closed (-1).
     }
-    if (::poll(entries.data(), entries.size(), -1) < 0) {
+    if (joystick) {
+      entries.push_back({.fd = joystick->fd(), .events = POLLIN, .revents = 0});
+    }
+    // Wakes up now and then while the simulation is paused, to look for a joystick.
+    if (::poll(entries.data(), entries.size(), 1000) < 0) {
       continue;  // Interrupted.
+    }
+    // The sticks before the vehicles, so that they fly with the latest.
+    std::optional<runtime::PilotInput> sticks;
+    if (joystick) {
+      joystick->update(entries.back().revents != 0);
+      sticks = joystick->input();
     }
 
     for (std::size_t i = 0; i < vehicles.size(); ++i) {
@@ -238,7 +262,7 @@ int run(const runtime::Options& options) {
           sensors.header.version != SIM_SITL_PROTOCOL_VERSION) {
         throw std::runtime_error{std::format("vehicle {}: unexpected message from the simulator", vehicle.name)};
       }
-      if (!fly(vehicle, sensors, options, name_width)) {
+      if (!fly(vehicle, sensors, options, sticks, name_width)) {
         return EXIT_FAILURE;
       }
     }

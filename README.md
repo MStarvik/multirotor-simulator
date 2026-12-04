@@ -81,6 +81,8 @@ All programs take the same options; `--help` lists them. The main ones:
 | `--duration S` | Simulator: exit after S simulated seconds; recorder: the length of the video |
 | `--viewer` | Simulator: open a viewer |
 | `--demo` | Pilot: fly the demo flight instead of the sticks |
+| `--joystick-device PATH` | Pilot: the joystick to fly with, as an evdev device (default: the first in `/dev/input/by-id`) |
+| `--channel-order ORDER` | Pilot: which sticks the joystick's first four axes are, such as `AETR` (default: `TAER`) |
 | `--msaa N` | Viewer and recorder: anti-aliasing samples, 1 (off), 2, 4 or 8 |
 | `--follow NAME` | Viewer and recorder: the vehicle the camera follows |
 | `--camera MODE` | Viewer and recorder: `follow` (from the south-west, above), `chase` (from behind), `overhead`, or `fixed` (from `--camera-position N,E,D`) |
@@ -98,7 +100,13 @@ The simulator has no flight controller of its own: every vehicle waits for one o
 its SITL socket, and the simulation steps once all of them have answered.
 `multirotor-sim-pilot` is a simple one, flying each vehicle named by `--vehicle`
 with an attitude controller, from the sticks or with `--demo` a scripted flight.
-It reads the true state rather than estimating it from the sensors. Started
+It reads the true state rather than estimating it from the sensors.
+When a joystick is connected, such as an RC transmitter in USB joystick mode, which
+sends its channels as the joystick's axes, it flies with its sticks instead of the
+viewer's keys, once the throttle stick has been all the way down. A joystick
+plugged in later is found within a second; once unplugged, the keys fly again,
+until it is back and its throttle is down again. As with the keys, the throttle stick sets the climb rate, so centered it holds the
+altitude. Reverse a stick on the transmitter if it flies the wrong way. Started
 before the simulator, it waits for it, and it exits when the simulator does.
 
 `multirotor-sim` runs until interrupted, for `--duration` simulated seconds, or

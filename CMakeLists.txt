@@ -121,7 +121,7 @@ target_link_libraries(multirotor-sim PRIVATE sim_build_options sim_app sim_ipc)
 # Pilot: flies vehicles over their SITL sockets, with the sticks or a script
 # -----------------------------------------------------------------------------
 
-add_executable(multirotor-sim-pilot src/pilot/main.cpp)
+add_executable(multirotor-sim-pilot src/pilot/main.cpp src/pilot/joystick.cpp)
 target_link_libraries(multirotor-sim-pilot PRIVATE sim_build_options sim_control sim_ipc)
 
 # -----------------------------------------------------------------------------
