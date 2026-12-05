@@ -21,6 +21,9 @@ namespace sim::scene {
 // World-space geometry for the obstacles.
 [[nodiscard]] render::Mesh make_obstacles_mesh(const runtime::Obstacles& obstacles);
 
+// World-space geometry for the terrain, leaving out what lies flat on the ground.
+[[nodiscard]] render::Mesh make_terrain_mesh(const runtime::Terrain& terrain);
+
 // World-space geometry for drawings received from other processes: markers become
 // diamonds with a line down to the ground, paths become chains of thin beams.
 [[nodiscard]] render::Mesh make_drawings_mesh(const ipc::VizScene& scene);

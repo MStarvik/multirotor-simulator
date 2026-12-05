@@ -4,7 +4,8 @@ This is a plan, not a description of the simulator as it is. It records where th
 simulator is heading and why, so that each step can be built without reopening the
 decisions behind it. The [build order](#build-order) says what comes first; as each
 step lands, its part moves into the README and the protocol docs. The vehicle and
-scene files have landed, and are described in [files.md](files.md).
+scene files have landed, and are described in [files.md](files.md), as have
+pushable obstacles and terrain.
 
 ## Principles
 
@@ -69,7 +70,8 @@ A scene places vehicles and obstacles in the world:
     <!-- a vehicle's elements inline, instead of a file -->
   </vehicle>
   <obstacle name="wall" shape="box" position="5 0 0" size="0.3 6 3" color="1 0.5 0"/>
-  <terrain asset="field.glb"/>
+  <obstacle name="crate" shape="box" position="2 0 0" size="0.5 0.5 0.5" mass="3"/>
+  <terrain file="field.txt" size="40 40"/>
 </scene>
 ```
 
@@ -234,7 +236,11 @@ Cameras that viewers show are not sensors: they stay the viewers' own.
 4. **Sensors**: the sensor interface, the IMU and barometer moved onto it, the
    generic sensor message.
 5. **Modules**, starting with the camera renderer.
-6. **Pushable and scripted obstacles, and terrain.**
+6. **Pushable and scripted obstacles, and terrain.** Pushable obstacles (a `mass`
+   on `<obstacle>`, poses in `runtime::Snapshot::obstacle_poses`) and terrain from
+   height files (`<terrain>`, sent to viewers as `SIM_VIEW_TERRAIN`) are done.
+   Viewers draw obstacles where they were placed until snapshots carry the poses
+   of pushed ones (step 2). Scripted obstacles remain.
 
 ## Open questions
 

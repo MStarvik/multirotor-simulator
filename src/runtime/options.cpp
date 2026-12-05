@@ -22,9 +22,9 @@ namespace {
 constexpr std::string_view usage = R"(Usage: {} [options]
 
 Scene:
-  --scene FILE        simulator and recorder: start with the vehicles and
-                      obstacles in this scene file (default: none; add them
-                      with multirotor-sim-ctl)
+  --scene FILE        simulator and recorder: start with the vehicles,
+                      obstacles and terrain in this scene file (default: none;
+                      add vehicles and obstacles with multirotor-sim-ctl)
   --vehicle NAME      pilot: a vehicle to fly; repeat for more (default: drone0)
 
 Sockets:

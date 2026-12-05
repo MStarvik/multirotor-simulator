@@ -29,7 +29,11 @@ files::SceneFile read_scene(const runtime::Options& options) {
 }
 
 void add_scene(files::SceneFile scene, runtime::SimRunner& runner) {
-  // Obstacles first, so that a vehicle placed in one is lifted onto it.
+  // Terrain and obstacles first, so that a vehicle placed in them is lifted onto
+  // them, and terrain before obstacles, so that a reset adds them in the same order.
+  if (scene.terrain) {
+    runner.set_terrain(*scene.terrain);
+  }
   for (const runtime::Obstacle& obstacle : scene.obstacles) {
     runner.add_obstacle(obstacle);
   }

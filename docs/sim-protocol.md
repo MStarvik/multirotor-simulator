@@ -76,12 +76,12 @@ bytes.
 | Type | Message | Effect |
 |---|---|---|
 | `SIM_CTL_PAUSE` | `sim_ctl_pause` (24 bytes): `paused` (1 or 0) | Pauses or resumes the simulation |
-| `SIM_CTL_RESET` | header only | Puts every vehicle back where it started, and simulation time back to 0 |
+| `SIM_CTL_RESET` | header only | Puts every vehicle and pushable obstacle back where it started, and simulation time back to 0 |
 | `SIM_CTL_SET_SPEED` | `sim_ctl_set_speed` (24 bytes): `speed` | Speed relative to real time. `SIM_UNSUPPORTED` for a simulator that isn't paced to the clock, such as one started with `--unpaced`. |
 | `SIM_CTL_PILOT_INPUT` | `sim_ctl_pilot_input` (80 bytes): `vehicle`, `sticks[4]` | Roll, pitch, yaw and throttle sticks in [−1, 1] for a vehicle's flight controller, which gets them in `sim_sitl_sensors.pilot`, until replaced. `multirotor-sim-pilot` flies with them. |
 | `SIM_CTL_SPAWN_VEHICLE` | `sim_ctl_spawn_vehicle` (88 bytes): `name`, `position[3]`, `yaw`, `vehicle_size`; then `vehicle_size` bytes of a vehicle file | Adds a vehicle, which stays until removed (also after the client disconnects). See below. |
 | `SIM_CTL_REMOVE_VEHICLE` | `sim_ctl_remove_vehicle` (48 bytes): `name` | Removes a vehicle. If it had an external flight controller, that sees its SITL socket close. |
-| `SIM_CTL_SET_OBSTACLE` | `sim_ctl_set_obstacle` (128 bytes): a `sim_obstacle` | Adds an obstacle, or replaces the one with the same name, which is how to move one. See below. |
+| `SIM_CTL_SET_OBSTACLE` | `sim_ctl_set_obstacle` (136 bytes): a `sim_obstacle` | Adds an obstacle, or replaces the one with the same name, which is how to move one. See below. |
 | `SIM_CTL_REMOVE_OBSTACLE` | `sim_ctl_remove_obstacle` (48 bytes): `name` | Removes an obstacle |
 
 A request's effect can be seen as soon as its reply is sent: a `SIM_CTL_GET_SCENE`
@@ -102,12 +102,19 @@ until its flight controller connects.
 
 **Obstacles** are boxes and upright cylinders that stay until removed (also after
 the client that added them disconnects). Vehicles collide with them; a vehicle
-found inside one, when either is placed or on reset, is lifted onto its top. A `sim_obstacle` (112 bytes) has a `name`, unique among obstacles and
-valid like a vehicle's; a `shape` (`SIM_OBSTACLE_BOX` or `SIM_OBSTACLE_CYLINDER`);
-the `position[3]` of the center of its base; its `size[3]`, which for a box is its
+found inside one, when either is placed or on reset, is lifted onto its top. A
+`sim_obstacle` (120 bytes) has a `name`, unique among obstacles and valid like a
+vehicle's; a `shape` (`SIM_OBSTACLE_BOX` or `SIM_OBSTACLE_CYLINDER`); the
+`position[3]` of the center of its base; its `size[3]`, which for a box is its
 length along its heading, width and height, and for a cylinder its diameter, an
-unused value and its height; a `yaw` (radians clockwise from north); and a linear
-RGB `color[3]`. There can be at most 1024.
+unused value and its height; a `yaw` (radians clockwise from north); a `mass` (kg);
+and a linear RGB `color[3]`. There can be at most 1024.
+
+An obstacle with a `mass` of 0 is fixed in place. One with more is
+[pushable](files.md#pushable-obstacles): vehicles push it about and it falls. Its
+`position` and `yaw` are where it starts, and where a reset puts it back; setting
+it again puts it at its new place, at rest. The `sim_obstacle`s the simulator sends
+say where obstacles were placed, not where pushable ones have been pushed to.
 
 Example, pausing and checking the answer:
 
@@ -138,13 +145,19 @@ it needs to show the simulation:
 - **`SIM_VIEW_OBSTACLES`**: `sim_view_obstacles` (32 bytes: `version`, `count`),
   followed by `count` `sim_obstacle`. All obstacles, right after subscribing and
   whenever one comes, goes or changes.
+- **`SIM_VIEW_TERRAIN`**: `sim_view_terrain` (72 bytes: `rows`, `columns`,
+  `size[2]`, `center[2]`, `color[3]`), followed by `rows` × `columns` floats, the
+  heights in meters above the ground plane, row by row from the north and each row
+  from the west, as in a [height file](files.md#terrain). The terrain, right after
+  subscribing, if the simulator has one; it doesn't change while the simulator
+  runs. With the largest grid, 256 by 256, the message is about 260 KB.
 - **Drawings**: everyone's, as `SIM_VIZ_MARKER`, `SIM_VIZ_PATH` and `SIM_VIZ_REMOVE`
   messages like the ones clients send, but with `header.id` chosen by the simulator,
   unique among all clients' drawings. Right after subscribing, every drawing there
   is; then whatever changes.
 
-The simulator never waits for a subscriber. It sends the latest vehicles, obstacles
-and drawings when the subscriber's socket has room, so a slow subscriber skips changes
+The simulator never waits for a subscriber. It sends the latest vehicles, obstacles,
+terrain and drawings when the subscriber's socket has room, so a slow subscriber skips changes
 but catches up as soon as it reads again.
 
 Any client can ask for the state of the vehicles with `SIM_CTL_GET_STATE` (header
@@ -167,6 +180,6 @@ request's `header.id`: `sim_view_scene` (56 bytes: `roster_version`, `time`,
 `flags` as in the state, `arm_length`, `mass`, the `start_position[3]` and
 `start_yaw` a reset puts it back to, and its current `position[3]` and
 `attitude[4]`), then `obstacle_count` `sim_obstacle`. The whole answer is at most
-about 150 KB, so receive it into a buffer that large. `multirotor-sim-ctl status`
+about 160 KB, so receive it into a buffer that large. `multirotor-sim-ctl status`
 prints it. The simulation is waiting rather than running when it isn't paused and a
 vehicle has no flight controller connected, or is waiting for its answer.

@@ -1,4 +1,4 @@
-// Checks of how vehicles move and collide.
+// Checks of how vehicles and pushable obstacles move and collide.
 
 #include <algorithm>
 #include <cmath>
@@ -7,6 +7,8 @@
 #include <print>
 #include <source_location>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 #include "sim/multirotor.hpp"
 #include "sim/simulation.hpp"
@@ -173,26 +175,210 @@ void test_invalid_obstacles() {
   check(!refused({.shape = sim::ObstacleShape::cylinder, .size = {1.0, 0.0, 1.0}}), "a cylinder doesn't");
   check(refused({.size = {1.0, 1.0, -1.0}}), "a negative height is refused");
   check(refused({.yaw = std::nan("")}), "a yaw that isn't a number is refused");
+  check(refused({.mass = -1.0}), "a negative mass is refused");
+  check(refused({.mass = std::nan("")}), "a mass that isn't a number is refused");
   check(simulation.obstacles().size() == 1, "only the valid obstacle is added");
 }
 
-// Contacts don't carry over a reset, so the run after it is the same as the first.
+bool same(const sim::Pose& a, const sim::Pose& b) {
+  return a.position.x == b.position.x && a.position.y == b.position.y && a.position.z == b.position.z &&
+         a.attitude.w == b.attitude.w && a.attitude.x == b.attitude.x && a.attitude.y == b.attitude.y &&
+         a.attitude.z == b.attitude.z;
+}
+
+bool near(const sim::Pose& a, const sim::Pose& b, double tolerance) {
+  const sim::Quat difference = a.attitude * sim::conjugate(b.attitude);
+  return sim::norm(a.position - b.position) <= tolerance && std::abs(difference.w) >= 1.0 - tolerance;
+}
+
+sim::Pose placed(const sim::ObstacleGeometry& obstacle) {
+  return {.position = obstacle.position, .attitude = sim::from_euler({.yaw = obstacle.yaw})};
+}
+
+// A pushable obstacle falls, and comes to rest on the ground, on fixed obstacles
+// and on other pushable ones.
+void test_pushable_falls() {
+  sim::Simulation simulation;
+  const sim::ObstacleGeometry box{.position = {0.0, 0.0, -2.0}, .size = {0.5, 0.5, 0.5}, .yaw = 0.3, .mass = 2.0};
+  const sim::ObstacleGeometry drum{
+      .shape = sim::ObstacleShape::cylinder, .position = {3.0, 0.0, -1.0}, .size = {0.6, 0.0, 0.8}, .mass = 5.0};
+  simulation.add_obstacle(box);
+  simulation.add_obstacle(drum);
+  simulation.add_obstacle({.position = {3.0, 0.0, 0.0}, .size = {1.0, 1.0, 0.5}});  // Fixed, under the drum.
+  check(near(simulation.obstacle_pose(0), placed(box), 1e-6), "a pushable obstacle starts where it is placed");
+  run(simulation, 2.0);
+  check(near(simulation.obstacle_pose(0), placed({.position = {0.0, 0.0, 0.0}, .yaw = 0.3}), 0.002),
+        "a pushable box falls onto the ground, upright and facing the same way");
+  check(near(simulation.obstacle_pose(1), placed({.position = {3.0, 0.0, -0.5}}), 0.002),
+        "a pushable cylinder falls onto a fixed obstacle");
+  check(same(simulation.obstacle_pose(2), placed(simulation.obstacles()[2])), "a fixed obstacle stays where it is");
+
+  // One placed in another stands on it; one placed below the ground stands on it.
+  simulation.add_obstacle({.position = {0.0, 0.0, 0.0}, .size = {0.5, 0.5, 0.5}, .mass = 1.0});
+  simulation.add_obstacle({.position = {-3.0, 0.0, 0.4}, .size = {0.5, 0.5, 0.5}, .mass = 1.0});
+  check(near(simulation.obstacle_pose(3).position.z, -0.5, 0.003), "a pushable obstacle placed in another is lifted");
+  check(near(simulation.obstacle_pose(4).position.z, 0.0, 1e-6), "one placed below the ground is put on it");
+  run(simulation, 1.0);
+  check(near(simulation.obstacle_pose(3).position.z, -0.5, 0.003), "and stays on top");
+}
+
+// A vehicle flown into a pushable box pushes it along; a fixed one stays put.
+void test_pushing() {
+  for (const double mass : {0.0, 1.0}) {
+    sim::Simulation simulation;
+    const sim::ObstacleGeometry box{.position = {1.0, 0.0, 0.0}, .size = {0.4, 0.4, 0.4}, .mass = mass};
+    simulation.add_obstacle(box);
+    simulation.add_vehicle(sim::make_multirotor({}), {.position = {0.0, 0.0, -0.2}, .velocity = {6.0, 0.0, 0.0}});
+    run(simulation, 1.0);
+    const sim::Pose pose = simulation.obstacle_pose(0);
+    if (mass > 0.0) {
+      check(pose.position.x > 1.2, "a vehicle pushes a pushable box");
+      check(near(pose.position.z, 0.0, 0.01), "the box stays on the ground");
+    } else {
+      check(same(pose, placed(box)), "a fixed box doesn't move");
+      check(simulation.vehicles()[0].state().position.x < 0.85, "and stops the vehicle");
+    }
+  }
+}
+
+// Setting a pushed obstacle again puts it where it is set, at rest; a reset puts
+// it back where it was last set.
+void test_replacing_pushed() {
+  sim::Simulation simulation;
+  simulation.add_obstacle({.position = {0.0, 0.0, -1.0}, .size = {0.5, 0.5, 0.5}, .mass = 1.0});
+  run(simulation, 0.5);  // Falling.
+  const sim::ObstacleGeometry moved{.position = {4.0, 2.0, 0.0}, .size = {0.5, 0.5, 0.5}, .yaw = 1.0, .mass = 1.0};
+  simulation.set_obstacle(0, moved);
+  check(near(simulation.obstacle_pose(0), placed(moved), 1e-6), "a pushable obstacle set again is where it is set");
+  run(simulation, 0.5);
+  check(near(simulation.obstacle_pose(0), placed(moved), 0.002), "and stays there, at rest");
+  simulation.set_obstacle(0, {.position = {4.0, 2.0, -1.0}, .size = {0.5, 0.5, 0.5}, .mass = 1.0});
+  run(simulation, 1.0);
+  simulation.reset();
+  check(near(simulation.obstacle_pose(0).position.z, -1.0, 1e-6), "a reset puts it back where it was set");
+
+  // Long enough at rest for the physics to stop moving it, until what holds it up
+  // goes.
+  simulation.add_obstacle({.position = {4.0, 2.0, 0.0}, .size = {1.0, 1.0, 1.0}});
+  run(simulation, 3.0);
+  check(near(simulation.obstacle_pose(0).position.z, -1.0, 0.002), "a pushable obstacle rests on a fixed one");
+  simulation.remove_obstacle(1);
+  run(simulation, 1.0);
+  check(near(simulation.obstacle_pose(0).position.z, 0.0, 0.002), "and falls once it is removed");
+}
+
+// Contacts don't carry over a reset, and pushed obstacles go back where they were
+// placed, so the run after it is the same as the first.
 void test_reset() {
   sim::Simulation simulation;
-  simulation.add_vehicle(sim::make_multirotor({}), {.position = {0.0, 0.0, -0.5}});
+  // In the vehicle's way, and on top of each other.
+  simulation.add_obstacle({.position = {0.6, 0.0, 0.0}, .size = {0.3, 0.3, 0.6}, .mass = 0.5});
+  simulation.add_obstacle({.position = {0.6, 0.0, -0.6}, .size = {0.3, 0.3, 0.3}, .mass = 0.2});
+  simulation.add_obstacle({.shape = sim::ObstacleShape::cylinder,
+                           .position = {0.6, 0.6, 0.0},
+                           .size = {0.3, 0.0, 0.8},
+                           .mass = 1.0});
+  simulation.add_vehicle(sim::make_multirotor({}), {.position = {0.0, 0.0, -0.5}, .velocity = {3.0, 0.5, 0.0}});
+  std::vector<sim::Pose> start;
+  for (std::size_t i = 0; i < simulation.obstacles().size(); ++i) {
+    start.push_back(simulation.obstacle_pose(i));
+  }
   const auto fly = [&simulation] {
     sim::MotorCommands commands{};
     commands.fill(0.3);
     simulation.set_motor_commands(0, commands);
     run(simulation, 1.0);
-    return simulation.vehicles()[0].state();
+    std::vector<sim::Pose> poses;
+    for (std::size_t i = 0; i < simulation.obstacles().size(); ++i) {
+      poses.push_back(simulation.obstacle_pose(i));
+    }
+    return std::pair{simulation.vehicles()[0].state(), poses};
   };
-  const sim::VehicleState first = fly();
+  const auto [first, first_obstacles] = fly();
+  check(!near(first_obstacles[0], start[0], 0.01), "the vehicle knocks an obstacle about");
   simulation.reset();
-  const sim::VehicleState second = fly();
+  bool back = true;
+  for (std::size_t i = 0; i < start.size(); ++i) {
+    back = back && same(simulation.obstacle_pose(i), start[i]);
+  }
+  check(back, "a reset puts pushed obstacles back where they started");
+  const auto [second, second_obstacles] = fly();
   check(first.position.x == second.position.x && first.position.y == second.position.y &&
             first.position.z == second.position.z && first.attitude.w == second.attitude.w,
         "a reset run repeats the first");
+  check(std::ranges::equal(first_obstacles, second_obstacles, same), "and so do the obstacles");
+}
+
+// Terrain 6 m square around the origin: 1 m high in the north half, and 1 m more
+// in the east half, with slopes between.
+sim::TerrainGeometry steps() {
+  sim::TerrainGeometry terrain{.rows = 4, .columns = 4, .heights = {}, .length = 6.0, .width = 6.0};
+  for (std::size_t row = 0; row < 4; ++row) {
+    for (std::size_t column = 0; column < 4; ++column) {
+      terrain.heights.push_back((row < 2 ? 1.0 : 0.0) + (column >= 2 ? 1.0 : 0.0));
+    }
+  }
+  return terrain;
+}
+
+void test_terrain() {
+  sim::Simulation simulation;
+  simulation.set_terrain(steps());
+  const std::array<std::pair<sim::Vec3, double>, 5> places{{
+      {{1.5, 1.5, 0.0}, 2.0},  // North-east.
+      {{2.0, -2.0, 0.0}, 1.0},
+      {{-2.0, 2.0, 0.0}, 1.0},
+      {{-2.0, -2.0, 0.0}, 0.0},
+      {{10.0, 0.0, 0.0}, 0.0},  // Off the terrain.
+  }};
+  for (const auto& [position, height] : places) {
+    simulation.add_vehicle(sim::make_multirotor({}), {.position = position});
+  }
+  bool lifted = true;
+  for (std::size_t i = 0; i < places.size(); ++i) {
+    lifted = lifted && near(simulation.vehicles()[i].state().position.z, -places[i].second - resting_height, 1e-4);
+  }
+  check(lifted, "a vehicle placed in the terrain is lifted onto it, north at the top of the grid");
+  run(simulation, 1.0);
+  bool resting = true;
+  for (std::size_t i = 0; i < places.size(); ++i) {
+    const sim::VehicleState& state = simulation.vehicles()[i].state();
+    resting = resting && near(state.position.z, -places[i].second - resting_height, 0.002) && state.on_ground;
+  }
+  check(resting, "and rests on it");
+
+  simulation.add_vehicle(sim::make_multirotor({}), {.position = {2.5, 2.5, -5.0}});
+  simulation.add_obstacle({.position = {2.0, -2.0, 0.0}, .size = {0.5, 0.5, 0.5}, .mass = 1.0});
+  check(near(simulation.obstacle_pose(0).position.z, -1.0, 1e-4), "a pushable obstacle is lifted onto the terrain");
+  run(simulation, 2.0);
+  check(near(simulation.vehicles()[5].state().position.z, -2.0 - resting_height, 0.002),
+        "a vehicle lands on the terrain");
+  check(near(simulation.obstacle_pose(0).position.z, -1.0, 0.002), "a pushable obstacle rests on it");
+
+  simulation.reset();
+  check(near(simulation.vehicles()[0].state().position.z, -2.0 - resting_height, 1e-4),
+        "a reset puts a vehicle back onto the terrain");
+  simulation.set_terrain(std::nullopt);
+  run(simulation, 1.0);
+  check(near(simulation.vehicles()[0].state().position.z, -resting_height, 0.002),
+        "a vehicle falls once the terrain is gone");
+
+  const auto refused = [&simulation](sim::TerrainGeometry terrain) {
+    try {
+      simulation.set_terrain(std::move(terrain));
+    } catch (const std::invalid_argument&) {
+      return true;
+    }
+    return false;
+  };
+  sim::TerrainGeometry terrain = steps();
+  terrain.heights[5] = -0.1;
+  check(refused(terrain), "terrain can't go below the ground");
+  terrain = steps();
+  terrain.heights.pop_back();
+  check(refused(terrain), "terrain needs every height");
+  check(refused({.rows = 1, .columns = 2, .heights = {0.0, 0.0}}), "terrain needs two rows");
+  check(!simulation.terrain(), "invalid terrain isn't set");
 }
 
 }  // namespace
@@ -206,7 +392,11 @@ int main() {
   test_changing_obstacles();
   test_overlapping_obstacles();
   test_invalid_obstacles();
+  test_pushable_falls();
+  test_pushing();
+  test_replacing_pushed();
   test_reset();
+  test_terrain();
   if (failures == 0) {
     std::println("All physics checks passed");
   }

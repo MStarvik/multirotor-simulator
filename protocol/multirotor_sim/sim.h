@@ -22,8 +22,9 @@
 //
 // Viewers subscribe (SIM_CTL_SUBSCRIBE) to be sent what they need to show the
 // simulation: the vehicles (SIM_VIEW_VEHICLES) and obstacles (SIM_VIEW_OBSTACLES)
-// whenever they change, and everyone's drawings (SIM_VIZ_*, with ids chosen by the
-// simulator) as they change. The
+// whenever they change, the terrain (SIM_VIEW_TERRAIN) if there is any, and
+// everyone's drawings (SIM_VIZ_*, with ids chosen by the simulator) as they
+// change. The
 // simulator sends the latest of these when the subscriber's socket has room, so a
 // slow subscriber skips changes but always catches up. Any client can ask for the
 // state of the vehicles (SIM_CTL_GET_STATE), answered with SIM_VIEW_STATE, or for
@@ -46,6 +47,8 @@
 #define SIM_MAX_OBSTACLES 1024u
 #define SIM_MAX_ROTORS 12u
 #define SIM_MAX_VEHICLE_FILE_SIZE 65536u
+// Rows and columns of terrain heights, each.
+#define SIM_MAX_TERRAIN_SAMPLES 256u
 
 enum sim_message_type : uint32_t {
   // Drawings, client -> simulator.
@@ -56,7 +59,7 @@ enum sim_message_type : uint32_t {
 
   // Requests, client -> simulator.
   SIM_CTL_PAUSE = 16,        // struct sim_ctl_pause
-  SIM_CTL_RESET = 17,        // struct sim_header; puts every vehicle back where it started
+  SIM_CTL_RESET = 17,        // struct sim_header; puts every vehicle and pushable obstacle back where it started
   SIM_CTL_SET_SPEED = 18,    // struct sim_ctl_set_speed
   SIM_CTL_PILOT_INPUT = 19,  // struct sim_ctl_pilot_input
   SIM_CTL_SPAWN_VEHICLE = 20,   // struct sim_ctl_spawn_vehicle, followed by the vehicle file
@@ -75,6 +78,7 @@ enum sim_message_type : uint32_t {
   SIM_VIEW_STATE = 65,     // struct sim_view_state, followed by its vehicles' states
   SIM_VIEW_OBSTACLES = 66,  // struct sim_view_obstacles, followed by its obstacles
   SIM_VIEW_SCENE = 67,      // struct sim_view_scene, followed by its vehicles and obstacles
+  SIM_VIEW_TERRAIN = 68,    // struct sim_view_terrain, followed by its heights
 };
 
 struct sim_header {
@@ -157,18 +161,21 @@ struct sim_obstacle {
   char name[SIM_NAME_SIZE];  // Unique among the obstacles; vehicles have their own names.
   uint32_t shape;            // enum sim_obstacle_shape
   uint32_t reserved;
-  double position[3];  // The center of its base, world frame, m.
+  // The center of its base, world frame, m. Where it was placed: a pushable one
+  // starts there, and a reset puts it back.
+  double position[3];
   // Box: length along its heading, width, height. Cylinder: diameter, unused,
   // height. m, > 0.
   double size[3];
-  double yaw;  // Heading, rad clockwise from north.
+  double yaw;   // Heading, rad clockwise from north.
+  double mass;  // kg, >= 0. 0 fixes it in place; more makes it pushable.
   float color[3];
   float reserved2;
 };
 
 // Adds an obstacle, or replaces the one with the same name, which is how to move
-// one. Obstacles stay until removed. Vehicles collide with them, and a vehicle
-// inside one is lifted onto it.
+// one; a pushable one is put there at rest. Obstacles stay until removed.
+// Vehicles collide with them, and a vehicle inside one is lifted onto it.
 struct sim_ctl_set_obstacle {
   struct sim_header header;
   struct sim_obstacle obstacle;
@@ -281,6 +288,22 @@ struct sim_view_scene_vehicle {
   double attitude[4];         // Quaternion w, x, y, z rotating body vectors into the world frame.
 };
 
+// Simulator -> subscriber: the terrain, right after subscribing, if there is any.
+// It doesn't change while the simulator runs. Followed by rows * columns floats:
+// heights in m above the ground plane z = 0 (so up, and >= 0), row by row from the
+// north, each row from the west. Between the samples the terrain is flat
+// triangles, each grid cell split along the diagonal from its south-west to its
+// north-east corner.
+struct sim_view_terrain {
+  struct sim_header header;  // header.id is 0.
+  uint32_t rows;             // North to south, 2 to SIM_MAX_TERRAIN_SAMPLES.
+  uint32_t columns;          // West to east, 2 to SIM_MAX_TERRAIN_SAMPLES.
+  double size[2];    // From the first row to the last and the first column to the last, m.
+  double center[2];  // North and east of the grid's center, world frame, m.
+  float color[3];
+  float reserved;
+};
+
 static_assert(sizeof(struct sim_header) == 16, "unexpected padding in sim_header");
 static_assert(sizeof(struct sim_viz_marker) == 48, "unexpected padding in sim_viz_marker");
 static_assert(sizeof(struct sim_viz_path) == 40, "unexpected padding in sim_viz_path");
@@ -290,8 +313,8 @@ static_assert(sizeof(struct sim_ctl_pilot_input) == 80, "unexpected padding in s
 static_assert(sizeof(struct sim_ctl_spawn_vehicle) == 88, "unexpected padding in sim_ctl_spawn_vehicle");
 static_assert(sizeof(struct sim_ctl_remove_vehicle) == 48, "unexpected padding in sim_ctl_remove_vehicle");
 static_assert(sizeof(struct sim_ctl_reply) == 136, "unexpected padding in sim_ctl_reply");
-static_assert(sizeof(struct sim_obstacle) == 112, "unexpected padding in sim_obstacle");
-static_assert(sizeof(struct sim_ctl_set_obstacle) == 128, "unexpected padding in sim_ctl_set_obstacle");
+static_assert(sizeof(struct sim_obstacle) == 120, "unexpected padding in sim_obstacle");
+static_assert(sizeof(struct sim_ctl_set_obstacle) == 136, "unexpected padding in sim_ctl_set_obstacle");
 static_assert(sizeof(struct sim_ctl_remove_obstacle) == 48, "unexpected padding in sim_ctl_remove_obstacle");
 static_assert(sizeof(struct sim_view_obstacles) == 32, "unexpected padding in sim_view_obstacles");
 static_assert(sizeof(struct sim_view_vehicle) == 432, "unexpected padding in sim_view_vehicle");
@@ -300,3 +323,4 @@ static_assert(sizeof(struct sim_view_vehicle_state) == 64, "unexpected padding i
 static_assert(sizeof(struct sim_view_state) == 48, "unexpected padding in sim_view_state");
 static_assert(sizeof(struct sim_view_scene) == 56, "unexpected padding in sim_view_scene");
 static_assert(sizeof(struct sim_view_scene_vehicle) == 144, "unexpected padding in sim_view_scene_vehicle");
+static_assert(sizeof(struct sim_view_terrain) == 72, "unexpected padding in sim_view_terrain");

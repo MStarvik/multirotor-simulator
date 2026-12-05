@@ -300,6 +300,7 @@ void SimServer::handle_request(Client& client, std::uint32_t type, std::span<con
         client.subscribed = true;
         client.roster_sent = false;
         client.obstacles_sent = false;
+        client.terrain_sent = false;
         {
           const std::lock_guard lock{mutex_};
           for (const auto& [id, drawing] : scene_.drawings) {
@@ -381,6 +382,12 @@ void SimServer::update(Client& client, const runtime::Snapshot& snapshot) {
     }
     client.obstacles_sent = true;
     client.sent_obstacles_version = obstacles.version;
+  }
+  if (!client.terrain_sent && snapshot.terrain) {
+    if (!send_to(client, encode_terrain(*snapshot.terrain))) {
+      return;
+    }
+    client.terrain_sent = true;
   }
 
   // Whatever each changed drawing is now, which may be gone.

@@ -60,6 +60,12 @@ void SimRunner::add_obstacle(const Obstacle& obstacle) {
   publish();
 }
 
+void SimRunner::set_terrain(const Terrain& terrain) {
+  simulation_.set_terrain(terrain.geometry);
+  terrain_ = std::make_shared<const Terrain>(terrain);
+  publish();
+}
+
 void SimRunner::add(VehicleSpec spec) {
   if (!is_valid_name(spec.name)) {
     throw std::invalid_argument{std::format(
@@ -336,6 +342,11 @@ void SimRunner::publish() {
   next_snapshot_.time = simulation_.time();
   next_snapshot_.roster = roster_;
   next_snapshot_.obstacles = obstacles_;
+  next_snapshot_.obstacle_poses.resize(obstacles_->obstacles.size());
+  for (std::size_t i = 0; i < next_snapshot_.obstacle_poses.size(); ++i) {
+    next_snapshot_.obstacle_poses[i] = simulation_.obstacle_pose(i);
+  }
+  next_snapshot_.terrain = terrain_;
   next_snapshot_.real_time_factor = real_time_factor_;
   next_snapshot_.paused = paused_;
   for (std::size_t i = 0; i < vehicles_.size(); ++i) {

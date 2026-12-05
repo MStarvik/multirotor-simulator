@@ -76,14 +76,15 @@ struct SpawnRequest {
 };
 
 // The largest message either end sends: a full path, the largest vehicle file, the
-// most vehicles or obstacles, or a scene with both.
+// most vehicles or obstacles, a scene with both, or the largest terrain.
 inline constexpr std::size_t max_message_size =
     std::max({sizeof(sim_viz_path) + SIM_VIZ_MAX_PATH_POINTS * sizeof(Float3),
               sizeof(sim_ctl_spawn_vehicle) + SIM_MAX_VEHICLE_FILE_SIZE,
               sizeof(sim_view_vehicles) + SIM_MAX_VEHICLES * sizeof(sim_view_vehicle),
               sizeof(sim_view_obstacles) + SIM_MAX_OBSTACLES * sizeof(sim_obstacle),
               sizeof(sim_view_scene) + SIM_MAX_VEHICLES * sizeof(sim_view_scene_vehicle) +
-                  SIM_MAX_OBSTACLES * sizeof(sim_obstacle)});
+                  SIM_MAX_OBSTACLES * sizeof(sim_obstacle),
+              sizeof(sim_view_terrain) + SIM_MAX_TERRAIN_SAMPLES * SIM_MAX_TERRAIN_SAMPLES * sizeof(float)});
 
 template <typename T>
 [[nodiscard]] T read_as(std::span<const std::byte> bytes) {
@@ -129,6 +130,10 @@ void write_name(std::string_view name, char (&to)[SIM_NAME_SIZE]);
 // SIM_VIEW_OBSTACLES.
 [[nodiscard]] std::vector<std::byte> encode_obstacles(const runtime::Obstacles& obstacles);
 [[nodiscard]] std::shared_ptr<const runtime::Obstacles> decode_obstacles(std::span<const std::byte> message);
+
+// SIM_VIEW_TERRAIN. Heights travel as floats.
+[[nodiscard]] std::vector<std::byte> encode_terrain(const runtime::Terrain& terrain);
+[[nodiscard]] std::shared_ptr<const runtime::Terrain> decode_terrain(std::span<const std::byte> message);
 
 // SIM_VIEW_STATE. Only the time, pause, real-time factor and the vehicles'
 // positions, attitudes, waiting and connection survive the trip. Decoding leaves the

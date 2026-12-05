@@ -182,6 +182,33 @@ Mesh make_obstacles_mesh(const runtime::Obstacles& obstacles) {
   return mesh;
 }
 
+Mesh make_terrain_mesh(const runtime::Terrain& terrain) {
+  Mesh mesh;
+  const TerrainGeometry& grid = terrain.geometry;
+  const Color color{terrain.color[0], terrain.color[1], terrain.color[2]};
+  const auto corner = [&](std::size_t row, std::size_t column) {
+    return Vec3{grid.sample_north(row), grid.sample_east(column), -grid.height(row, column)};  // Up is -z.
+  };
+  // Wound like the ground, and split along the same diagonal as the physics.
+  const auto add = [&](const Vec3& a, const Vec3& b, const Vec3& c) {
+    if (a.z == 0.0 && b.z == 0.0 && c.z == 0.0) {
+      return;  // The ground already shows there; drawing it twice would flicker.
+    }
+    add_triangle(mesh, a, b, c, -normalized(cross(b - a, c - a)), color);
+  };
+  for (std::size_t row = 0; row + 1 < grid.rows; ++row) {
+    for (std::size_t column = 0; column + 1 < grid.columns; ++column) {
+      const Vec3 north_west = corner(row, column);
+      const Vec3 north_east = corner(row, column + 1);
+      const Vec3 south_west = corner(row + 1, column);
+      const Vec3 south_east = corner(row + 1, column + 1);
+      add(south_west, north_west, north_east);
+      add(south_west, north_east, south_east);
+    }
+  }
+  return mesh;
+}
+
 Mesh make_drawings_mesh(const ipc::VizScene& scene) {
   Mesh mesh;
   for (const auto& [id, drawing] : scene.drawings) {

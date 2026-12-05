@@ -84,6 +84,9 @@ void SimClient::handle_message(std::span<const std::byte> message) {
       obstacles_ = decode_obstacles(message);
       snapshot_.obstacles = obstacles_;
       break;
+    case SIM_VIEW_TERRAIN:
+      snapshot_.terrain = decode_terrain(message);
+      break;
     case SIM_VIEW_STATE: {
       // States for vehicles that are already gone again are skipped.
       [[maybe_unused]] const bool current = decode_state(message, roster_, snapshot_);

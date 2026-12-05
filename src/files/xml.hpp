@@ -4,6 +4,7 @@
 // must be one the reader knows, so that typos are errors rather than silently
 // ignored. Errors name the line, the element and what is wrong with it.
 
+#include <array>
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -50,6 +51,7 @@ class Attributes {
   [[nodiscard]] std::string_view required_text(const char* name);
   [[nodiscard]] std::optional<double> number(const char* name);
   [[nodiscard]] double required_number(const char* name);
+  [[nodiscard]] std::optional<std::array<double, 2>> vec2(const char* name);
   [[nodiscard]] std::optional<Vec3> vec3(const char* name);
   [[nodiscard]] Vec3 required_vec3(const char* name);
 

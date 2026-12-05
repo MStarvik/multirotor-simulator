@@ -256,6 +256,12 @@ void test_tools(sim::mcp::Server& server, const std::filesystem::path& root) {
         "sizes are given to the centimeter, without float noise");
   check(!client.call("remove_obstacle", R"({"instance":"one","name":"box1"})").error,
         "an obstacle is removed by the name it was given");
+  result = client.call("set_box", R"({"instance":"one","name":"crate","north":-3,"length":0.5,"width":0.5,)"
+                                  R"("height":0.5,"mass":2.5})");
+  check(!result.error && result.text.ends_with(R"("color":"gray","mass":2.5})"), "adding a pushable box");
+  result = client.call("set_box", R"({"instance":"one","name":"crate","mass":-1})");
+  check(result.error && result.text == "mass can't be negative; 0 fixes it in place.", "a negative mass is refused");
+  check(!client.call("remove_obstacle", R"({"instance":"one","name":"crate"})").error, "removing the pushable box");
   result = client.call("set_cylinder", R"({"instance":"one","name":"pole","north":3,"east":3,"diameter":0.4,)"
                                        R"("height":4,"altitude":1,"color":"#3366CC"})");
   check(!result.error && result.text.starts_with("Added cylinder"), "adding a cylinder");

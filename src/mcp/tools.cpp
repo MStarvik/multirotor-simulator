@@ -370,6 +370,10 @@ Json describe_obstacle(const runtime::Obstacle& obstacle) {
     description.emplace_back("heading", to_heading(obstacle.yaw));
   }
   description.emplace_back("color", color_name(obstacle.color));
+  if (obstacle.mass > 0.0) {
+    // Where it was placed, not where it has been pushed to.
+    description.emplace_back("mass", round_to(obstacle.mass, 0.001));
+  }
   return description;
 }
 
@@ -474,6 +478,7 @@ struct ObstacleArguments {
   std::array<std::optional<double>, 3> size;  // As in runtime::Obstacle.
   std::array<std::string_view, 3> size_names;
   std::optional<std::array<float, 3>> color;
+  std::optional<double> mass;  // kg
 
   ObstacleArguments(const Arguments& arguments, runtime::ObstacleShape obstacle_shape)
       : name{arguments.name()},
@@ -482,7 +487,11 @@ struct ObstacleArguments {
         east{arguments.number("east")},
         altitude{arguments.altitude()},
         heading{arguments.number("heading")},
-        color{arguments.string("color").transform([](const std::string& c) { return parse_color(c); })} {
+        color{arguments.string("color").transform([](const std::string& c) { return parse_color(c); })},
+        mass{arguments.number("mass")} {
+    if (mass && *mass < 0.0) {
+      throw ToolError{"mass can't be negative; 0 fixes it in place."};
+    }
     if (shape == runtime::ObstacleShape::cylinder) {
       const std::optional<double> diameter = arguments.optional_positive("diameter");
       size = {diameter, diameter, arguments.optional_positive("height")};
@@ -533,6 +542,7 @@ std::string set_obstacle(Simulator& simulator, const ObstacleArguments& given) {
                        given.altitude ? -*given.altitude : obstacle.position.z};
   obstacle.yaw = given.heading ? to_radians(*given.heading) : obstacle.yaw;
   obstacle.color = given.color.value_or(obstacle.color);
+  obstacle.mass = given.mass.value_or(obstacle.mass);
   std::array<double*, 3> size{&obstacle.size.x, &obstacle.size.y, &obstacle.size.z};
   for (std::size_t i = 0; i < 3; ++i) {
     if (given.size[i]) {
@@ -574,6 +584,9 @@ constexpr Parameter color_parameter{"color", Type::string, "Name like red, or #r
 constexpr Parameter base_altitude_parameter{"altitude", Type::number, "m, of its base; default 0"};
 constexpr Parameter center_north_parameter{"north", Type::number, "m, of its center; default 0"};
 constexpr Parameter center_east_parameter{"east", Type::number, "m, of its center; default 0"};
+constexpr Parameter mass_parameter{"mass", Type::number,
+                                   "kg; more than 0 makes it pushable: vehicles push it and it falls, and a reset "
+                                   "puts it back. Default 0, fixed"};
 
 constexpr std::array box_parameters{
     Parameter{"name", Type::string, "Like wall; made up if left out"},
@@ -585,6 +598,7 @@ constexpr std::array box_parameters{
     Parameter{"heading", Type::number, "Degrees clockwise from north; default 0"},
     base_altitude_parameter,
     color_parameter,
+    mass_parameter,
     instance_parameter,
 };
 
@@ -596,6 +610,7 @@ constexpr std::array cylinder_parameters{
     Parameter{"height", Type::number, "m; needed for a new cylinder"},
     base_altitude_parameter,
     color_parameter,
+    mass_parameter,
     instance_parameter,
 };
 
@@ -677,14 +692,16 @@ std::vector<Tool> make_tools(const Simulators& simulators) {
 
   tools.push_back({
       .name = "reset",
-      .description = "Move every vehicle back to its start and set time to 0. Vehicles and obstacles are kept.",
+      .description = "Move every vehicle and pushable obstacle back to its start and set time to 0. Vehicles and "
+                     "obstacles are kept.",
       .input_schema = make_schema(instance_only),
       .call =
           [connect](const Json& json) {
             const Arguments arguments{json, instance_only};
             Simulator simulator = connect(arguments);
             request(simulator, ipc::to_bytes(ipc::make_header(SIM_CTL_RESET)));
-            return "Reset. Every vehicle is back at its start, and time is 0." + waiting_note(simulator.scene());
+            return "Reset. Every vehicle and pushable obstacle is back at its start, and time is 0." +
+                   waiting_note(simulator.scene());
           },
   });
 
