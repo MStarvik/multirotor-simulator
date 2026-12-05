@@ -11,6 +11,7 @@ namespace {
 static_assert(runtime::max_vehicles == SIM_MAX_VEHICLES);
 static_assert(max_rotors == SIM_MAX_ROTORS);
 static_assert(runtime::max_obstacles == SIM_MAX_OBSTACLES);
+static_assert(max_terrain_samples == SIM_MAX_TERRAIN_SAMPLES);
 
 Float3 to_float3(const float (&v)[3]) { return {v[0], v[1], v[2]}; }
 
@@ -204,6 +205,7 @@ sim_obstacle encode_obstacle(const runtime::Obstacle& obstacle) {
   copy(obstacle.position, wire.position);
   copy(obstacle.size, wire.size);
   wire.yaw = obstacle.yaw;
+  wire.mass = obstacle.mass;
   copy(obstacle.color, wire.color);
   return wire;
 }
@@ -216,6 +218,7 @@ runtime::Obstacle decode_obstacle(const sim_obstacle& obstacle) {
       .position = to_vec3(obstacle.position),
       .size = to_vec3(obstacle.size),
       .yaw = obstacle.yaw,
+      .mass = obstacle.mass,
       .color = to_float3(obstacle.color),
   };
 }
@@ -247,6 +250,52 @@ std::shared_ptr<const runtime::Obstacles> decode_obstacles(std::span<const std::
   for (std::size_t i = 0; i < header.count; ++i) {
     decoded->obstacles.push_back(decode_obstacle(read_as<sim_obstacle>(obstacles.subspan(i * sizeof(sim_obstacle)))));
   }
+  return decoded;
+}
+
+std::vector<std::byte> encode_terrain(const runtime::Terrain& terrain) {
+  const TerrainGeometry& geometry = terrain.geometry;
+  sim_view_terrain header{
+      .header = make_header(SIM_VIEW_TERRAIN),
+      .rows = static_cast<std::uint32_t>(geometry.rows),
+      .columns = static_cast<std::uint32_t>(geometry.columns),
+      .size = {geometry.length, geometry.width},
+      .center = {geometry.north, geometry.east},
+      .color = {},
+      .reserved = 0.0f,
+  };
+  copy(terrain.color, header.color);
+  std::vector<std::byte> bytes = to_bytes(header);
+  const std::size_t offset = bytes.size();
+  bytes.resize(offset + geometry.heights.size() * sizeof(float));
+  for (std::size_t i = 0; i < geometry.heights.size(); ++i) {
+    const auto height = static_cast<float>(geometry.heights[i]);
+    std::memcpy(bytes.data() + offset + i * sizeof height, &height, sizeof height);
+  }
+  return bytes;
+}
+
+std::shared_ptr<const runtime::Terrain> decode_terrain(std::span<const std::byte> message) {
+  expect(message.size() >= sizeof(sim_view_terrain), "a terrain too short for its header");
+  const auto header = read_as<sim_view_terrain>(message);
+  expect(header.rows >= 2 && header.rows <= SIM_MAX_TERRAIN_SAMPLES && header.columns >= 2 &&
+             header.columns <= SIM_MAX_TERRAIN_SAMPLES,
+         "a terrain with too few or too many rows or columns");
+  const std::size_t count = std::size_t{header.rows} * header.columns;
+  const auto heights = trailing<sim_view_terrain, float>(message, count, "a terrain whose size doesn't match its grid");
+  auto decoded = std::make_shared<runtime::Terrain>();
+  TerrainGeometry& geometry = decoded->geometry;
+  geometry.rows = header.rows;
+  geometry.columns = header.columns;
+  geometry.length = header.size[0];
+  geometry.width = header.size[1];
+  geometry.north = header.center[0];
+  geometry.east = header.center[1];
+  geometry.heights.reserve(count);
+  for (std::size_t i = 0; i < count; ++i) {
+    geometry.heights.push_back(read_as<float>(heights.subspan(i * sizeof(float))));
+  }
+  decoded->color = to_float3(header.color);
   return decoded;
 }
 

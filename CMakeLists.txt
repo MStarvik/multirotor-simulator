@@ -254,6 +254,7 @@ add_demo_test(demo-octorotor octorotor tests/scenes/octorotor.xml)
 add_demo_test(demo-three-vehicles three scenes/three-vehicles.xml --vehicle drone0 --vehicle drone1 --vehicle drone2)
 add_demo_test(demo-rate-mode rate scenes/demo.xml --mode rate)
 add_demo_test(demo-obstacles obstacles scenes/obstacles.xml)
+add_demo_test(demo-terrain terrain scenes/terrain.xml)
 # The example vehicle files are what the generator writes.
 add_test(NAME vehicle-files
   COMMAND sh -c [[generate=$1 vehicles=$2
@@ -292,6 +293,9 @@ add_test(NAME spawn-and-remove
                   ctl status | grep -q "pole: cylinder at 3.00,3.00,0.00, diameter 0.40, height 4.00" &&
                   ! ctl obstacle bad box --size -1,1,1 2>/dev/null &&
                   ctl obstacle wall box --at 6,0 --size 0.3,6,3 &&
+                  ctl obstacle crate box --at -2,1 --size 0.5,0.5,0.5 --mass 2.5 &&
+                  ctl status | grep -q "crate: box at -2.00,1.00,0.00, size 0.50,0.50,0.50, heading 0°, pushable, 2.5 kg" &&
+                  ! ctl obstacle bad box --mass -1 2>/dev/null &&
                   ctl remove-obstacle pole && ! ctl remove-obstacle pole 2>/dev/null &&
                   ctl speed 2 && ctl pause && ctl resume && ctl reset; result=$?
                   kill $simulator; wait $simulator; exit $result]]

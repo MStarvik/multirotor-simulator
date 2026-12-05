@@ -45,19 +45,22 @@ struct Roster {
 
 using ObstacleShape = sim::ObstacleShape;
 
-// Something in the way, which vehicles collide with.
+// Something in the way, which vehicles collide with: fixed, or pushable.
 struct Obstacle {
   std::string name;  // Unique among the obstacles.
   ObstacleShape shape = ObstacleShape::box;
-  Vec3 position;  // The center of its base, world frame, m.
+  // The center of its base, world frame, m. Where a pushable one starts, and where
+  // a reset puts it back.
+  Vec3 position;
   // Box: length along its heading, width, height. Cylinder: diameter, unused,
   // height. m.
   Vec3 size{1.0, 1.0, 1.0};
   double yaw = 0.0;  // Heading, rad clockwise from north.
+  double mass = 0.0;  // kg; 0 for fixed in place, more for pushable.
   std::array<float, 3> color{0.55f, 0.55f, 0.58f};  // Linear RGB.
 
   [[nodiscard]] ObstacleGeometry geometry() const {
-    return {.shape = shape, .position = position, .size = size, .yaw = yaw};
+    return {.shape = shape, .position = position, .size = size, .yaw = yaw, .mass = mass};
   }
 };
 
@@ -65,6 +68,13 @@ struct Obstacle {
 struct Obstacles {
   std::uint64_t version = 0;  // Increases with every change.
   std::vector<Obstacle> obstacles;
+};
+
+// Uneven ground, lying on the ground plane. It doesn't change while the
+// simulation runs.
+struct Terrain {
+  TerrainGeometry geometry;
+  std::array<float, 3> color{0.42f, 0.38f, 0.26f};  // Linear RGB.
 };
 
 struct VehicleSnapshot {
@@ -80,6 +90,11 @@ struct Snapshot {
   std::shared_ptr<const Roster> roster;
   std::vector<VehicleSnapshot> vehicles{};  // In roster order.
   std::shared_ptr<const Obstacles> obstacles;
+  // Where each obstacle is now, in the order of obstacles->obstacles: the center of
+  // its base and its attitude. Pushable ones move; fixed ones are where they were
+  // placed.
+  std::vector<Pose> obstacle_poses{};
+  std::shared_ptr<const Terrain> terrain{};  // None without terrain.
   double real_time_factor = 0.0;  // Recent simulated seconds per wall-clock second.
   bool paused = false;
 };
@@ -154,6 +169,9 @@ class SimRunner {
   // Only before run() is first called; later, push a SetObstacle. Throws
   // std::invalid_argument if the obstacle is invalid.
   void add_obstacle(const Obstacle& obstacle);
+  // Only before run() is first called. Throws std::invalid_argument if the
+  // terrain is invalid.
+  void set_terrain(const Terrain& terrain);
 
   // Steps until the simulation time reaches `until` or a stop is requested.
   void run(std::stop_token stop, double until = std::numeric_limits<double>::infinity());
@@ -198,6 +216,7 @@ class SimRunner {
   ControllerFactory make_controller_;
   std::shared_ptr<const Roster> roster_;
   std::shared_ptr<const Obstacles> obstacles_;
+  std::shared_ptr<const Terrain> terrain_;
   std::vector<Vehicle> vehicles_;  // In roster order, which is also the simulation's.
   ClockPolicy clock_;
   bool paused_ = false;

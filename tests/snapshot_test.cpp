@@ -43,6 +43,8 @@ sim::runtime::Snapshot make_snapshot(double time, std::size_t vehicles) {
   auto obstacles = std::make_shared<sim::runtime::Obstacles>();
   obstacles->obstacles.push_back({.name = "box", .position = {1.0, 2.0, 0.0}});
   sim::runtime::Snapshot snapshot{.time = time, .roster = roster, .obstacles = obstacles};
+  // Pushed from where it was placed.
+  snapshot.obstacle_poses = {{.position = {1.5, 2.0, 0.0}, .attitude = sim::from_euler({.yaw = 0.5})}};
   snapshot.vehicles.resize(vehicles);
   if (vehicles > 0) {
     snapshot.vehicles[0].state.position.z = -time;
@@ -83,16 +85,24 @@ void test_on_request() {
               vehicles[0].flags == SIM_VIEW_CONNECTED,
           "the snapshot has the vehicles");
     const auto obstacles = reader.obstacles(*snapshot);
-    check(obstacles.size() == 1 && obstacles[0].position[1] == 2.0 && obstacles[0].attitude[0] == 1.0,
-          "the snapshot has the obstacles' poses");
+    check(obstacles.size() == 1 && obstacles[0].position[0] == 1.5 && obstacles[0].attitude[0] < 1.0,
+          "the snapshot has where the obstacles are now");
   }
   reader.release();
 
   sim::runtime::Snapshot copy = make_snapshot(0.0, 0);
+  copy.obstacle_poses.clear();
   const auto roster = make_snapshot(0.0, 2).roster;
   check(reader.read_latest(roster, copy) && copy.time == 2.0 && copy.vehicles.size() == 2 &&
             copy.vehicles[0].state.position.z == -2.0 && copy.vehicles[0].controller_connected,
         "a snapshot is read into the simulator's own type");
+  check(copy.obstacle_poses.size() == 1 && copy.obstacle_poses[0].position.x == 1.5,
+        "the obstacles' poses are read with them");
+  auto other_obstacles = std::make_shared<sim::runtime::Obstacles>(*copy.obstacles);
+  other_obstacles->version = 9;
+  copy.obstacles = other_obstacles;
+  check(reader.read_latest(roster, copy) && copy.obstacle_poses.empty(),
+        "poses of other obstacles than the snapshot's are left out");
 }
 
 // However long a subscriber holds a snapshot, it doesn't change, and the simulator

@@ -207,10 +207,14 @@ void SnapshotPool::write(std::uint32_t buffer, const runtime::Snapshot& snapshot
     next += sizeof wire;
   }
   for (std::size_t i = 0; i < header.obstacle_count; ++i) {
+    // Where it is now, which for a fixed obstacle is where it was placed.
     const runtime::Obstacle& obstacle = obstacles[i];
+    const Pose pose = i < snapshot.obstacle_poses.size()
+                          ? snapshot.obstacle_poses[i]
+                          : Pose{.position = obstacle.position, .attitude = from_euler({.yaw = obstacle.yaw})};
     sim_snapshot_obstacle wire{};
-    copy(obstacle.position, wire.position);
-    copy(from_euler({.yaw = obstacle.yaw}), wire.attitude);
+    copy(pose.position, wire.position);
+    copy(pose.attitude, wire.attitude);
     std::memcpy(next, &wire, sizeof wire);
     next += sizeof wire;
   }
@@ -287,6 +291,19 @@ bool SnapshotReader::read_latest(const std::shared_ptr<const runtime::Roster>& r
   if (leased == nullptr) {
     return false;
   }
+  // The obstacles' poses, if they are of the obstacles the snapshot has.
+  const std::span<const sim_snapshot_obstacle> obstacles = this->obstacles(*leased);
+  snapshot.obstacle_poses.clear();
+  if (snapshot.obstacles && leased->obstacles_version == snapshot.obstacles->version &&
+      obstacles.size() == snapshot.obstacles->obstacles.size()) {
+    for (const sim_snapshot_obstacle& wire : obstacles) {
+      snapshot.obstacle_poses.push_back({
+          .position = {wire.position[0], wire.position[1], wire.position[2]},
+          .attitude = {wire.attitude[0], wire.attitude[1], wire.attitude[2], wire.attitude[3]},
+      });
+    }
+  }
+
   const std::span<const sim_snapshot_vehicle> vehicles = this->vehicles(*leased);
   const bool current = leased->roster_version == roster->version && vehicles.size() == roster->vehicles.size();
   if (current) {

@@ -1,8 +1,8 @@
 # Vehicle and scene files
 
 A **vehicle file** describes one vehicle: its body, rotors, collision shape and
-sensors. A **scene file** places vehicles and obstacles in the world, and is what
-`multirotor-sim --scene FILE` starts with. Both are XML, in the namespace
+sensors. A **scene file** places vehicles, obstacles and terrain in the world, and
+is what `multirotor-sim --scene FILE` starts with. Both are XML, in the namespace
 `urn:multirotor-sim:1`, which the root element must declare.
 
 Frames and units follow the simulator's [conventions](../README.md#conventions):
@@ -69,14 +69,62 @@ draw every vehicle as a generated frame with its rotors and propellers.
   </vehicle>
   <obstacle name="wall" shape="box" position="4 -3 0" size="6 0.3 2" color="0.8 0.45 0.2"/>
   <obstacle name="pole" shape="cylinder" position="3 2.5 0" diameter="0.4" height="4"/>
+  <obstacle name="crate" shape="box" position="-2 1 0" size="0.5 0.5 0.5" mass="3"/>
+  <terrain file="hills.txt" size="24 24" center="4 16"/>
 </scene>
 ```
 
 | Element | Attributes |
 |---|---|
 | `<vehicle>` | `name`, unique among the vehicles: up to 32 letters, digits, `-`, `_` and `.`, not starting with `.`, since it names the vehicle's SITL socket; `position` where it starts, and where a reset puts it, default `0 0 0`, not below the ground (z ≤ 0); `yaw`, its heading clockwise from north, default 0; and either `file`, a vehicle file relative to the scene file, or a vehicle file's elements inside it |
-| `<obstacle>` | `name`, unique among the obstacles and valid like a vehicle's; `shape`: `box` or `cylinder`; for a box, `size` (length along its heading, width and height), and for a cylinder `diameter` and `height`; `position` of the center of its base, default `0 0 0`; `yaw`, its heading clockwise from north, default 0; `color`, default grey |
+| `<obstacle>` | `name`, unique among the obstacles and valid like a vehicle's; `shape`: `box` or `cylinder`; for a box, `size` (length along its heading, width and height), and for a cylinder `diameter` and `height`; `position` of the center of its base, default `0 0 0`; `yaw`, its heading clockwise from north, default 0; `color`, default grey; `mass` (kg), default 0 |
+| `<terrain>`, at most one | `file`, a height file relative to the scene file; `size`, the distance from its first row to its last (north to south) and from its first column to its last (west to east), m; `center`, north and east of the middle of the grid, default `0 0`; `color`, default a sandy brown |
 
 A vehicle placed lower than its shape reaches is put on the ground, and one placed
-inside an obstacle is lifted onto its top. `scenes/` has examples: `demo.xml` with
-the vehicle the pilot flies by default, `three-vehicles.xml`, and `obstacles.xml`.
+inside an obstacle or the terrain is lifted onto it. `scenes/` has examples:
+`demo.xml` with the vehicle the pilot flies by default, `three-vehicles.xml`,
+`obstacles.xml`, and `terrain.xml` with hills and pushable crates.
+
+### Pushable obstacles
+
+An obstacle with a `mass` of 0, the default, is fixed where it is placed. One with
+more is pushable: vehicles and other pushable obstacles push it about, and it falls
+and topples under gravity. It is a solid of uniform density, with the inertia that
+follows from its shape and mass, and the same friction as everything else. Its
+`position` is where it starts, and a reset puts it back there, at rest, so a run
+after a reset repeats the one before. Placing a pushable obstacle again, under the
+same name, puts it at its new place, at rest.
+
+A pushable obstacle placed partly below the ground is put on the ground, and one
+placed inside another obstacle or the terrain is lifted onto it, so obstacles
+placed at the same spot stack, the one placed last on top.
+
+### Terrain
+
+Terrain is uneven ground: a grid of heights, with flat triangles between them, each
+grid cell split along the diagonal from its south-west corner to its north-east
+one. Vehicles and pushable obstacles collide with it as with the ground.
+
+The terrain lies on the ground plane, which stays everywhere as a floor under it:
+heights are meters above z = 0, and can't be negative. Beyond the terrain's edges
+the ground is flat at z = 0, so a height of 0 still means landed there, and nothing
+can fall off the edge of the terrain into a void. Terrain that went below the
+ground would need a hole cut in the plane under it, which the physics can't do with
+a plane; hills on a flat world cover what vehicles need, and a valley is the ground
+between hills. Let a grid's edges fall to 0 to meet the ground without a step.
+
+A **height file** is text: one row of the grid per line, from the north, each a
+list of heights in meters separated by spaces, from the west. All rows have the
+same number of heights. Blank lines and lines starting with `#` are skipped. A grid
+has 2 to 256 rows and columns, and the heights are spaced evenly over the
+`<terrain>`'s `size`:
+
+```
+# 3 rows, north to south, of 4 heights, west to east.
+0 0.5 1.0 0.5
+0 1.0 2.0 1.0
+0 0.5 1.0 0.5
+```
+
+Viewers draw the terrain in its color, but not where it lies flat on the ground,
+which they already draw.

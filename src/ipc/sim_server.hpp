@@ -55,6 +55,7 @@ class SimServer {
     std::uint64_t sent_roster_version = 0;
     bool obstacles_sent = false;
     std::uint64_t sent_obstacles_version = 0;
+    bool terrain_sent = false;  // Terrain doesn't change, so once is enough.
     std::set<std::uint32_t> changed_drawings{};
     // Its place in the snapshot pool, if it has one, and its control region until
     // that has been sent.

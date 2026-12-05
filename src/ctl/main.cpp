@@ -42,7 +42,8 @@ Commands:
   status                show the time, the vehicles and the obstacles
   pause                 pause the simulation
   resume                resume it
-  reset                 put every vehicle back where it started
+  reset                 put every vehicle and pushable obstacle back where it
+                        started
   speed FACTOR          run at FACTOR times real time
   spawn NAME [options]  add a vehicle, from a vehicle file or generated as a
                         symmetric frame (default: a 1 kg quadrotor); it waits
@@ -57,11 +58,14 @@ Commands:
   obstacle NAME box|cylinder [options]
                         add an obstacle, or move or change the one with that
                         name; a vehicle inside it is lifted onto it:
-      --at N,E[,D]        the center of its base, m (default: 0,0,0)
+      --at N,E[,D]        the center of its base, m (default: 0,0,0); where a
+                          pushable one starts, and where a reset puts it
       --size L,W,H        box: length along its heading, width and height;
                           cylinder: diameter, ignored, height (default: 1,1,1)
       --yaw DEGREES       heading, clockwise from north (default: 0)
       --color R,G,B       linear RGB in [0, 1] (default: grey)
+      --mass KG           makes it pushable: vehicles push it and it falls
+                          (default: 0, fixed in place)
   remove-obstacle NAME  remove an obstacle
 
 The simulator is the one named by --instance (default: default), or the one with
@@ -189,6 +193,8 @@ sim_ctl_set_obstacle parse_obstacle(std::string_view name, std::span<char* const
       for (std::size_t c = 0; c < 3; ++c) {
         obstacle.color[c] = static_cast<float>(color[c]);
       }
+    } else if (option == "--mass") {
+      obstacle.mass = parse_number(option, value());
     } else {
       throw std::invalid_argument{std::format("unknown obstacle option '{}'", option)};
     }
@@ -281,12 +287,14 @@ void print_scene(const sim::ipc::Scene& scene) {
   for (const sim::runtime::Obstacle& obstacle : scene.obstacles) {
     const sim::Vec3& p = obstacle.position;
     const sim::Vec3& s = obstacle.size;
+    // Where a pushable one was placed, not where it has been pushed to.
+    const std::string pushable = obstacle.mass > 0.0 ? std::format(", pushable, {:.3g} kg", obstacle.mass) : "";
     if (obstacle.shape == sim::runtime::ObstacleShape::cylinder) {
-      std::println("  {}: cylinder at {:.2f},{:.2f},{:.2f}, diameter {:.2f}, height {:.2f}", obstacle.name, p.x, p.y,
-                   p.z, s.x, s.z);
+      std::println("  {}: cylinder at {:.2f},{:.2f},{:.2f}, diameter {:.2f}, height {:.2f}{}", obstacle.name, p.x, p.y,
+                   p.z, s.x, s.z, pushable);
     } else {
-      std::println("  {}: box at {:.2f},{:.2f},{:.2f}, size {:.2f},{:.2f},{:.2f}, heading {:.0f}°", obstacle.name,
-                   p.x, p.y, p.z, s.x, s.y, s.z, degrees(obstacle.yaw));
+      std::println("  {}: box at {:.2f},{:.2f},{:.2f}, size {:.2f},{:.2f},{:.2f}, heading {:.0f}°{}", obstacle.name,
+                   p.x, p.y, p.z, s.x, s.y, s.z, degrees(obstacle.yaw), pushable);
     }
   }
 }

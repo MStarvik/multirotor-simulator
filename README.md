@@ -71,6 +71,7 @@ Builds go to `build/<preset>/`. Debug builds enable the Vulkan validation layers
 ./build/release/multirotor-sim-ctl remove delta
 ./build/release/multirotor-sim-ctl obstacle wall box --at 5,0 --size 0.3,6,3
 ./build/release/multirotor-sim-ctl obstacle pole cylinder --at 3,3 --size 0.4,0,4
+./build/release/multirotor-sim-ctl obstacle crate box --at -2,1 --size 0.5,0.5,0.5 --mass 3
 ./build/release/multirotor-sim-ctl pause
 ```
 
@@ -78,7 +79,7 @@ All programs take the same options; `--help` lists them. The main ones:
 
 | Option | Meaning |
 |---|---|
-| `--scene FILE` | Simulator and recorder: start with the vehicles and obstacles in this [scene file](docs/files.md) (default: none) |
+| `--scene FILE` | Simulator and recorder: start with the vehicles, obstacles and terrain in this [scene file](docs/files.md) (default: none) |
 | `--vehicle NAME` | Pilot and example client: the vehicle to fly; the pilot takes several (default: `drone0`) |
 | `--instance NAME` | Names this simulator, so that several can run at once (default: `default`) |
 | `--socket-dir DIR` | Where the sockets are created (default: `$XDG_RUNTIME_DIR/multirotor-sim/<instance>`) |
@@ -135,12 +136,15 @@ waits for one.
 
 ### Several vehicles and simulators
 
-A simulator starts with the vehicles and obstacles of its `--scene`, or with none,
-and more can be added and removed while it runs, with `multirotor-sim-ctl` or any
-client of the simulator socket. Vehicles and scenes are XML files, described in
-[docs/files.md](docs/files.md); `vehicles/` and `scenes/` have examples, and
-`multirotor-sim-make-vehicle` writes a vehicle file for any symmetric frame.
-Vehicles collide with the ground, with obstacles and with each other. Each waits for its own flight
+A simulator starts with the vehicles, obstacles and terrain of its `--scene`, or
+with none, and vehicles and obstacles can be added and removed while it runs, with
+`multirotor-sim-ctl` or any client of the simulator socket. Vehicles and scenes are
+XML files, described in [docs/files.md](docs/files.md); `vehicles/` and `scenes/`
+have examples, and `multirotor-sim-make-vehicle` writes a vehicle file for any
+symmetric frame. Vehicles collide with the ground and terrain, with obstacles and
+with each other. Obstacles are fixed in place, or, given a mass, pushable: vehicles
+push them about and they fall, and a reset puts them back where they were placed.
+Viewers don't show pushed obstacles moving yet. Each vehicle waits for its own flight
 controller, so the simulation doesn't start until every one has connected, and
 with `--unpaced`, a simulator without vehicles waits for one.
 
@@ -213,7 +217,7 @@ Its tools are kept small and flat, so that small local models can use them too:
 | `status` | Shows a simulator's time, state, vehicles and obstacles |
 | `play`, `pause`, `reset` | As in the viewer |
 | `spawn_vehicle`, `remove_vehicle` | Adds or removes a vehicle |
-| `set_box`, `set_cylinder`, `remove_obstacle` | Adds, changes or removes an obstacle |
+| `set_box`, `set_cylinder`, `remove_obstacle` | Adds, changes or removes an obstacle, fixed or pushable |
 
 Every tool but `list_instances` takes an optional `instance`, which can be left out
 while only one simulator runs. Positions are north, east and altitude (up, not

@@ -104,8 +104,9 @@ class SnapshotReader {
   [[nodiscard]] std::span<const sim_snapshot_obstacle> obstacles(const sim_snapshot& snapshot) const;
 
   // Leases the latest snapshot and copies it into `snapshot`, if it is of `roster`.
-  // Returns false, leaving `snapshot` alone, if there is none yet or it is of
-  // another roster. Leaves the snapshot's obstacles alone.
+  // Returns false, leaving the vehicles alone, if there is none yet or it is of
+  // another roster. Copies the obstacles' poses if they are of the snapshot's
+  // obstacles, and otherwise leaves it without, but leaves its obstacles alone.
   [[nodiscard]] bool read_latest(const std::shared_ptr<const runtime::Roster>& roster, runtime::Snapshot& snapshot);
 
  private:

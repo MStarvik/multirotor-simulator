@@ -18,8 +18,12 @@ namespace sim::scene {
 // A checkered square in the plane z = 0, centered on the origin.
 [[nodiscard]] render::Mesh make_ground_mesh(double tile_size, int tiles_per_side);
 
-// World-space geometry for the obstacles.
-[[nodiscard]] render::Mesh make_obstacles_mesh(const runtime::Obstacles& obstacles);
+// An obstacle in its own frame: the center of its base at the origin, its length
+// along x. Drawn at its pose.
+[[nodiscard]] render::Mesh make_obstacle_mesh(const runtime::Obstacle& obstacle);
+
+// World-space geometry for the terrain, leaving out what lies flat on the ground.
+[[nodiscard]] render::Mesh make_terrain_mesh(const runtime::Terrain& terrain);
 
 // World-space geometry for drawings received from other processes: markers become
 // diamonds with a line down to the ground, paths become chains of thin beams.

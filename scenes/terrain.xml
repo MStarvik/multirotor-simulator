@@ -1,0 +1,12 @@
+<!-- The demo vehicle next to hills, with crates and a drum to push about, clear of
+     the demo flight's path north. Crates placed in each other or in the hills are
+     lifted onto them. -->
+<scene xmlns="urn:multirotor-sim:1">
+  <vehicle name="drone0" file="../vehicles/quadrotor.xml"/>
+  <terrain file="hills.txt" size="24 24" center="4 16"/>
+  <obstacle name="crate0" shape="box" position="1 -2 0" size="0.6 0.6 0.6" mass="4" color="0.6 0.4 0.2"/>
+  <obstacle name="crate1" shape="box" position="1 -2 0" size="0.6 0.6 0.6" yaw="0.5" mass="4" color="0.6 0.4 0.2"/>
+  <obstacle name="drum" shape="cylinder" position="-1.5 -2 0" diameter="0.5" height="0.8" mass="10"
+            color="0.2 0.35 0.7"/>
+  <obstacle name="hilltop" shape="box" position="8 19 0" size="1 1 0.5" mass="20" color="0.8 0.45 0.2"/>
+</scene>

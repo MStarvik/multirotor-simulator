@@ -13,10 +13,10 @@ namespace {
 
 // Indices into meshes_.
 constexpr std::size_t ground_mesh = 0;
-constexpr std::size_t obstacles_mesh = 1;
-// Then two per vehicle: as it is, and greyed out while its flight controller is
-// disconnected.
-constexpr std::size_t first_vehicle_mesh = 2;
+constexpr std::size_t terrain_mesh = 1;
+// Then one per obstacle, and two per vehicle: as it is, and greyed out while its
+// flight controller is disconnected.
+constexpr std::size_t first_obstacle_mesh = 2;
 
 constexpr double ground_tile_size = 1.0;  // m
 // Large enough that the edge is always past the fog in mesh.frag, which hides it.
@@ -37,24 +37,36 @@ constexpr std::array sky_color{0.42f, 0.60f, 0.85f, 1.0f};  // Also the fog colo
 }  // namespace
 
 SceneView::SceneView(const CameraSettings& camera)
-    : camera_{camera}, meshes_{make_ground_mesh(ground_tile_size, ground_tiles_per_side), render::Mesh{}} {}
+    : camera_{camera},
+      meshes_{make_ground_mesh(ground_tile_size, ground_tiles_per_side), render::Mesh{}},
+      first_vehicle_mesh_{first_obstacle_mesh} {}
 
 bool SceneView::update_meshes(const runtime::Snapshot& snapshot) {
   // By identity, not version, since they may come from another simulator.
-  if (snapshot.roster == roster_ && snapshot.obstacles == obstacles_) {
+  if (snapshot.roster == roster_ && snapshot.obstacles == obstacles_ && snapshot.terrain == terrain_) {
     return false;
   }
-  if (snapshot.obstacles != obstacles_) {
-    obstacles_ = snapshot.obstacles;
-    meshes_[obstacles_mesh] = obstacles_ ? make_obstacles_mesh(*obstacles_) : render::Mesh{};
+  if (snapshot.terrain != terrain_) {
+    terrain_ = snapshot.terrain;
+    meshes_[terrain_mesh] = terrain_ ? make_terrain_mesh(*terrain_) : render::Mesh{};
   }
-  if (snapshot.roster != roster_) {
+  if (snapshot.obstacles != obstacles_ || snapshot.roster != roster_) {
+    // The vehicles come after the obstacles, so either changing rebuilds both.
+    obstacles_ = snapshot.obstacles;
     roster_ = snapshot.roster;
-    meshes_.resize(first_vehicle_mesh);
-    for (const runtime::VehicleSpec& vehicle : roster_->vehicles) {
-      render::Mesh mesh = make_multirotor_mesh(vehicle.model);
-      meshes_.push_back(greyed(mesh));
-      meshes_.push_back(std::move(mesh));
+    meshes_.resize(first_obstacle_mesh);
+    if (obstacles_) {
+      for (const runtime::Obstacle& obstacle : obstacles_->obstacles) {
+        meshes_.push_back(make_obstacle_mesh(obstacle));
+      }
+    }
+    first_vehicle_mesh_ = meshes_.size();
+    if (roster_) {
+      for (const runtime::VehicleSpec& vehicle : roster_->vehicles) {
+        render::Mesh mesh = make_multirotor_mesh(vehicle.model);
+        meshes_.push_back(greyed(mesh));
+        meshes_.push_back(std::move(mesh));
+      }
     }
   }
   return true;
@@ -117,14 +129,24 @@ render::FrameView SceneView::frame(const runtime::Snapshot& snapshot, std::size_
 
   items_.clear();
   items_.push_back({.mesh = ground_mesh, .model = translation(ground_offset)});
-  if (!meshes_[obstacles_mesh].vertices.empty()) {
-    items_.push_back({.mesh = obstacles_mesh, .model = translation({})});
+  if (!meshes_[terrain_mesh].vertices.empty()) {
+    items_.push_back({.mesh = terrain_mesh, .model = translation({})});
   }
-  // Only vehicles with meshes, in case update_vehicles() wasn't called.
-  const std::size_t vehicles = std::min(snapshot.vehicles.size(), (meshes_.size() - first_vehicle_mesh) / 2);
+  // Where each obstacle is now, or without poses for these obstacles, where it was
+  // placed.
+  const std::size_t obstacles = first_vehicle_mesh_ - first_obstacle_mesh;
+  for (std::size_t i = 0; obstacles_ && i < obstacles; ++i) {
+    const runtime::Obstacle& placed = obstacles_->obstacles[i];
+    const Pose pose = snapshot.obstacles == obstacles_ && i < snapshot.obstacle_poses.size()
+                          ? snapshot.obstacle_poses[i]
+                          : Pose{.position = placed.position, .attitude = from_euler({.yaw = placed.yaw})};
+    items_.push_back({.mesh = first_obstacle_mesh + i, .model = rigid_transform(pose.position, pose.attitude)});
+  }
+  // Only vehicles with meshes, in case update_meshes() wasn't called.
+  const std::size_t vehicles = std::min(snapshot.vehicles.size(), (meshes_.size() - first_vehicle_mesh_) / 2);
   for (std::size_t i = 0; i < vehicles; ++i) {
     const runtime::VehicleSnapshot& shown = snapshot.vehicles[i];
-    const std::size_t mesh = first_vehicle_mesh + 2 * i + (shown.controller_connected ? 1 : 0);
+    const std::size_t mesh = first_vehicle_mesh_ + 2 * i + (shown.controller_connected ? 1 : 0);
     items_.push_back({.mesh = mesh, .model = rigid_transform(shown.state.position, shown.state.attitude)});
   }
   return {

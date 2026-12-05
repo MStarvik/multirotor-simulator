@@ -19,8 +19,8 @@ struct CameraSettings {
   Vec3 position{-8.0, -8.0, -3.0};  // CameraMode::fixed only: world frame, m.
 };
 
-// What is shown for a simulation snapshot: the ground, the vehicles, everyone's
-// drawings, and a camera following one of the vehicles. Shared by the viewer and
+// What is shown for a simulation snapshot: the ground and terrain, the obstacles,
+// the vehicles, everyone's drawings, and a camera following one of the vehicles. Shared by the viewer and
 // the video recorder, so they show the same thing.
 class SceneView {
  public:
@@ -29,7 +29,7 @@ class SceneView {
   // The meshes to create the renderer with; frames refer to them by index.
   [[nodiscard]] std::span<const render::Mesh> meshes() const { return meshes_; }
 
-  // Builds meshes for the vehicles and obstacles if they changed. Returns whether
+  // Builds meshes for the vehicles, obstacles and terrain if they changed. Returns whether
   // meshes() changed, so that the renderer needs them again. Call with each
   // snapshot before frame().
   [[nodiscard]] bool update_meshes(const runtime::Snapshot& snapshot);
@@ -51,11 +51,13 @@ class SceneView {
 
  private:
   CameraSettings camera_;
-  // The ground, the obstacles, then each vehicle in roster order.
+  // The ground, the terrain, each obstacle, then each vehicle in roster order.
   std::vector<render::Mesh> meshes_;
+  std::size_t first_vehicle_mesh_ = 0;
   // What meshes_ were built for.
   std::shared_ptr<const runtime::Roster> roster_;
   std::shared_ptr<const runtime::Obstacles> obstacles_;
+  std::shared_ptr<const runtime::Terrain> terrain_;
   bool have_drawings_ = false;
   std::uint64_t drawings_version_ = 0;
   std::vector<render::Vertex> drawing_vertices_;

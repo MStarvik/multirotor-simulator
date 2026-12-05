@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -163,10 +164,34 @@ bool receive_until(sim::ipc::SimClient& client, Condition condition) {
   return false;
 }
 
+// The largest terrain there can be, away from the vehicles.
+sim::runtime::Terrain make_terrain() {
+  sim::runtime::Terrain terrain{.geometry = {.rows = SIM_MAX_TERRAIN_SAMPLES,
+                                             .columns = SIM_MAX_TERRAIN_SAMPLES,
+                                             .heights = {},
+                                             .length = 50.0,
+                                             .width = 40.0,
+                                             .north = 100.0,
+                                             .east = -100.0},
+                                .color = {0.1f, 0.2f, 0.3f}};
+  for (std::size_t i = 0; i < SIM_MAX_TERRAIN_SAMPLES * SIM_MAX_TERRAIN_SAMPLES; ++i) {
+    terrain.geometry.heights.push_back(static_cast<double>(i % 7) * 0.25);
+  }
+  return terrain;
+}
+
 void test_subscriber(const std::filesystem::path& socket) {
   sim::ipc::SimClient viewer{socket};
   check(receive_until(viewer, [&] { return viewer.snapshot().vehicles.size() == 1; }),
         "a subscriber gets the vehicles and their state");
+  check(receive_until(viewer, [&] { return viewer.snapshot().terrain != nullptr; }), "a subscriber gets the terrain");
+  if (const auto& terrain = viewer.snapshot().terrain) {
+    const sim::runtime::Terrain sent = make_terrain();
+    check(terrain->geometry.rows == sent.geometry.rows && terrain->geometry.columns == sent.geometry.columns &&
+              terrain->geometry.heights == sent.geometry.heights && terrain->geometry.width == 40.0 &&
+              terrain->geometry.east == -100.0 && terrain->color[2] == 0.3f,
+          "the terrain has its heights, size, center and color");
+  }
   check(viewer.snapshot().roster->vehicles.at(0).name == "alpha", "the vehicles have their names");
   check(viewer.snapshot().roster->vehicles.at(0).model.rotors.size() == 4, "the vehicles have their rotors");
 
@@ -269,6 +294,7 @@ void test_scene(const std::filesystem::path& socket) {
   obstacle.obstacle.position[0] = 2.0;
   obstacle.obstacle.size[0] = 0.2;
   obstacle.obstacle.size[2] = 3.0;
+  obstacle.obstacle.mass = 3.0;
   send_message(client, obstacle);
   check(receive_reply(client).status == SIM_OK, "an obstacle is added");
 
@@ -288,6 +314,7 @@ void test_scene(const std::filesystem::path& socket) {
   if (post != scene->obstacles.end()) {
     check(post->shape == sim::runtime::ObstacleShape::cylinder && post->position.x == 2.0 && post->size.z == 3.0,
           "the scene has the obstacles' shapes, positions and sizes");
+    check(post->mass == 3.0, "the scene has the obstacles' masses");
   }
 }
 
@@ -339,6 +366,7 @@ int main(int argc, char** argv) {
   sim::runtime::SimRunner runner{0.001, 1, [](const auto&) { return std::make_unique<IdleController>(); },
                                  sim::runtime::AsFastAsPossible{}};
   runner.add_vehicle({.name = "alpha", .model = sim::make_multirotor({}), .initial_state = {}});
+  runner.set_terrain(make_terrain());
   const sim::ipc::SimServer server{socket, runner};
   {
     const std::jthread simulation{[&runner](std::stop_token stop) { runner.run(stop); }};
@@ -349,7 +377,17 @@ int main(int argc, char** argv) {
     test_spawn(socket);
     test_requests(socket);
   }
-  check(runner.latest().paused, "the simulation was paused");
+  const sim::runtime::Snapshot& last = runner.latest();
+  check(last.paused, "the simulation was paused");
+  const auto& obstacles = last.obstacles->obstacles;
+  const auto post = std::ranges::find(obstacles, "post", &sim::runtime::Obstacle::name);
+  check(last.obstacle_poses.size() == obstacles.size() && post != obstacles.end(),
+        "snapshots have a pose for every obstacle");
+  if (post != obstacles.end() && last.obstacle_poses.size() == obstacles.size()) {
+    const sim::Pose& pose = last.obstacle_poses[static_cast<std::size_t>(post - obstacles.begin())];
+    check(std::abs(pose.position.x - 2.0) < 0.01 && std::abs(pose.position.z) < 0.01,
+          "a pushable obstacle's pose is where it is");
+  }
 
   if (failures == 0) {
     std::println("All simulator socket checks passed");

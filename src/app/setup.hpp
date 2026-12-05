@@ -20,7 +20,7 @@ namespace sim::app {
 // and std::runtime_error for a scene that can't be read.
 [[nodiscard]] files::SceneFile read_scene(const runtime::Options& options);
 
-// Adds a scene's obstacles and vehicles to a runner that isn't running yet.
+// Adds a scene's terrain, obstacles and vehicles to a runner that isn't running yet.
 void add_scene(files::SceneFile scene, runtime::SimRunner& runner);
 
 }  // namespace sim::app

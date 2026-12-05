@@ -128,4 +128,10 @@ inline bool is_finite(const Quat& q) {
   return std::isfinite(q.w) && std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z);
 }
 
+// Where something is and which way it faces, in the world frame.
+struct Pose {
+  Vec3 position;
+  Quat attitude;  // Rotates its own frame's vectors into the world frame.
+};
+
 }  // namespace sim

@@ -115,6 +115,18 @@ double Attributes::required_number(const char* name) {
   return *value;
 }
 
+std::optional<std::array<double, 2>> Attributes::vec2(const char* name) {
+  const auto value = text(name);
+  if (!value) {
+    return std::nullopt;
+  }
+  const std::vector<double> values = numbers(name, *value);
+  if (values.size() != 2) {
+    fail(std::format("{} takes two numbers", name));
+  }
+  return std::array{values[0], values[1]};
+}
+
 std::optional<Vec3> Attributes::vec3(const char* name) {
   const auto value = text(name);
   if (!value) {

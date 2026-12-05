@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -11,6 +12,7 @@
 #include "sim/multirotor.hpp"
 #include "sim/obstacle.hpp"
 #include "sim/sensors.hpp"
+#include "sim/terrain.hpp"
 #include "sim/vehicle_state.hpp"
 
 namespace sim {
@@ -51,8 +53,9 @@ class Vehicle {
   std::uint32_t body_ = 0;  // The physics body, while the Simulation has one for it.
 };
 
-// Any number of vehicles over flat ground, advanced together in fixed steps.
-// Vehicles collide with the ground, with obstacles and with each other.
+// Any number of vehicles over the ground, advanced together in fixed steps.
+// Vehicles collide with the ground and terrain, with obstacles and with each other.
+// The ground is the plane z = 0 everywhere, and terrain lies on it.
 //
 // This is the whole simulation: it knows nothing about wall-clock time, threads,
 // or rendering, so it runs identically headless, in a viewer, or in tests.
@@ -74,20 +77,32 @@ class Simulation {
   void remove_vehicle(std::size_t vehicle);
 
   // Obstacles are numbered like vehicles. Changing one moves or reshapes it in
-  // place. Reset leaves them as they are. A vehicle found inside an obstacle,
-  // when either is placed or on reset, is lifted onto its top. All throw
-  // std::invalid_argument for a size that isn't positive or anything that isn't
-  // finite.
+  // place, and puts a pushable one at rest where it is now placed. Reset puts
+  // pushed obstacles back where they were placed. A vehicle or pushable obstacle
+  // found inside an obstacle or the terrain, when either is placed or on reset,
+  // is lifted onto its top; a pushable obstacle placed below the ground, onto the
+  // ground. All throw std::invalid_argument for a size that isn't positive, a
+  // negative mass or anything that isn't finite.
   std::size_t add_obstacle(const ObstacleGeometry& obstacle);
   void set_obstacle(std::size_t obstacle, const ObstacleGeometry& geometry);
   void remove_obstacle(std::size_t obstacle);
+  // Where the obstacle is now: the center of its base, and its attitude. A fixed
+  // one is where it was placed.
+  [[nodiscard]] Pose obstacle_pose(std::size_t obstacle) const;
+
+  // Replaces the terrain, or removes it with nullopt. Vehicles and pushable
+  // obstacles inside it are lifted onto it. Throws std::invalid_argument for a
+  // grid that isn't valid (see TerrainGeometry).
+  void set_terrain(std::optional<TerrainGeometry> terrain);
+  [[nodiscard]] const std::optional<TerrainGeometry>& terrain() const { return terrain_; }
 
   // Commands applied from the next step on, until replaced.
   void set_motor_commands(std::size_t vehicle, const MotorCommands& commands);
 
   void step();
-  // Puts every vehicle back in the state it was added with, and forgets all
-  // contacts, so the run that follows is the same as after adding them.
+  // Puts every vehicle back in the state it was added with and every obstacle
+  // where it was placed, and forgets all contacts, so the run that follows is the
+  // same as after adding them.
   void reset();
 
   [[nodiscard]] std::uint64_t step_count() const { return steps_; }
@@ -101,8 +116,15 @@ class Simulation {
 
   void add_body(Vehicle& vehicle);
   [[nodiscard]] std::uint32_t add_body(const ObstacleGeometry& obstacle);
+  void add_terrain_body();
   void remove_body(std::uint32_t body);
+  // Lifts what is inside an obstacle or the terrain onto it.
   void lift_out_of_obstacles(Vehicle& vehicle);
+  void lift_out_of_obstacles(std::size_t obstacle);
+  void lift_obstacles();
+  void lift_everything();
+  // Lifts the body onto whatever it is inside; returns whether it moved.
+  bool lift(std::uint32_t body);
 
   double step_size_;
   std::uint64_t seed_;
@@ -111,6 +133,7 @@ class Simulation {
   std::vector<Vehicle> vehicles_;
   std::vector<ObstacleGeometry> obstacles_;
   std::vector<std::uint32_t> obstacle_bodies_;  // The physics body of each obstacle.
+  std::optional<TerrainGeometry> terrain_;
   std::unique_ptr<Physics> physics_;
 };
 

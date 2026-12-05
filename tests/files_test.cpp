@@ -135,10 +135,14 @@ void test_scene(const std::filesystem::path& directory) {
   <vehicle name="bravo">)" + minimal_vehicle_body + R"(</vehicle>
   <obstacle name="wall" shape="box" position="5 0 0" size="0.3 6 3" yaw="0.1" color="1 0.5 0"/>
   <obstacle name="pole" shape="cylinder" position="3 3 0" diameter="0.4" height="4"/>
+  <obstacle name="crate" shape="box" size="0.5 0.5 0.5" mass="2.5"/>
+  <terrain file="hills.txt" size="30 20" center="5 -1" color="0.2 0.3 0.1"/>
 </scene>)";
+  std::ofstream{directory / "hills.txt"} << "# A ridge to the north.\n0 1 2.5\n\n0 0.5 0  \r\n";
   const sim::files::SceneFile scene = sim::files::load_scene(directory / "scene.xml");
   std::filesystem::remove(directory / "quad.xml");
   std::filesystem::remove(directory / "scene.xml");
+  std::filesystem::remove(directory / "hills.txt");
 
   check(scene.vehicles.size() == 2 && scene.vehicles[0].name == "alpha" && scene.vehicles[1].name == "bravo",
         "the scene has its vehicles");
@@ -147,9 +151,20 @@ void test_scene(const std::filesystem::path& directory) {
         "a vehicle starts where the scene puts it");
   check(scene.vehicles[0].model.rotors.size() == 4, "a vehicle from a file");
   check(scene.vehicles[1].model.rotors.size() == 1, "a vehicle given inline");
-  check(scene.obstacles.size() == 2 && scene.obstacles[0].size.y == 6.0 && scene.obstacles[0].color[1] == 0.5f &&
+  check(scene.obstacles.size() == 3 && scene.obstacles[0].size.y == 6.0 && scene.obstacles[0].color[1] == 0.5f &&
             scene.obstacles[1].shape == sim::runtime::ObstacleShape::cylinder && scene.obstacles[1].size.x == 0.4,
         "the scene has its obstacles");
+  check(scene.obstacles[0].mass == 0.0 && scene.obstacles[2].mass == 2.5, "obstacles are fixed unless given a mass");
+  check(scene.terrain.has_value(), "the scene has its terrain");
+  if (scene.terrain) {
+    const sim::TerrainGeometry& terrain = scene.terrain->geometry;
+    check(terrain.rows == 2 && terrain.columns == 3 && terrain.height(0, 2) == 2.5 && terrain.height(1, 1) == 0.5,
+          "terrain has the heights of its file, row by row");
+    check(terrain.length == 30.0 && terrain.width == 20.0 && terrain.north == 5.0 && terrain.east == -1.0 &&
+              scene.terrain->color[2] == 0.1f,
+          "terrain has its size, center and color");
+    check(terrain.sample_north(0) == 20.0 && terrain.sample_east(2) == 9.0, "the first row is the northernmost");
+  }
 
   const auto scene_with = [](std::string_view body) {
     return std::string{R"(<scene xmlns="urn:multirotor-sim:1">)"} + std::string{body} + "</scene>";
@@ -167,6 +182,36 @@ void test_scene(const std::filesystem::path& directory) {
   check(scene_error(scene_with(R"(<vehicle name="a" file="x.xml">)" + minimal_vehicle_body + "</vehicle>"))
             .contains("not both"),
         "a vehicle is either from a file or inline");
+  check(scene_error(scene_with(R"(<obstacle name="a" shape="box" size="1 1 1" mass="-1"/>)")).contains("mass"),
+        "an obstacle's mass can't be negative");
+  check(scene_error(scene_with(R"(<terrain file="x.txt"/>)")).contains("needs a size"), "terrain needs a size");
+  check(scene_error(scene_with(R"(<terrain file="x.txt" size="1 1 1"/>)")).contains("two numbers"),
+        "terrain's size is two numbers");
+  check(scene_error(scene_with(R"(<terrain file="x.txt" size="0 1"/>)")).contains("positive"),
+        "terrain's size is positive");
+}
+
+std::string heights_error(std::string_view text) {
+  return error_of([&] {
+    sim::TerrainGeometry terrain;
+    sim::files::parse_heights(text, terrain);
+  });
+}
+
+void test_heights() {
+  check(heights_error("0 0\n0 0").empty(), "a two by two grid is valid");
+  check(heights_error("0 0 0\n0 0").contains("line 2: a row of 2 heights, after rows of 3"),
+        "rows are the same length");
+  check(heights_error("0 0\n0 -1").contains("line 2: heights can't be negative"), "heights aren't negative");
+  check(heights_error("0 0\n0 x").contains("\"x\" isn't a number"), "heights are numbers");
+  check(heights_error("0 0\n0 0 # flat").contains("isn't a number"), "comments take a whole line");
+  check(heights_error("0 0 0").contains("at least 2 rows"), "a grid has two rows");
+  check(heights_error("0\n0").contains("at least 2 rows and columns"), "and two columns");
+  std::string wide(2 * 257, ' ');
+  for (std::size_t i = 0; i < wide.size(); i += 2) {
+    wide[i] = '0';
+  }
+  check(heights_error(wide + "\n" + wide).contains("at most 256"), "a grid has at most 256 columns");
 }
 
 }  // namespace
@@ -180,6 +225,7 @@ int main(int argc, char** argv) {
   test_round_trip();
   test_vehicle_errors();
   test_scene(argv[1]);
+  test_heights();
   if (failures == 0) {
     std::println("All file checks passed");
   }
