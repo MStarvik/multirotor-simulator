@@ -1,6 +1,8 @@
 #include "ipc/sim_client.hpp"
 
+#include <algorithm>
 #include <cerrno>
+#include <cstring>
 #include <cstdio>
 #include <print>
 #include <stdexcept>
@@ -15,7 +17,8 @@ SimClient::SimClient(const std::filesystem::path& socket)
     : fd_{connect_to(socket)},
       buffer_(max_message_size),
       roster_{std::make_shared<const runtime::Roster>()},
-      obstacles_{std::make_shared<const runtime::Obstacles>()} {
+      obstacles_{std::make_shared<const runtime::Obstacles>()},
+      objects_{std::make_shared<const SceneObjects>()} {
   snapshot_.roster = roster_;
   snapshot_.obstacles = obstacles_;
   send(to_bytes(make_header(SIM_CTL_SUBSCRIBE)));
@@ -27,6 +30,22 @@ void SimClient::request_state() {
   } else {
     send(to_bytes(make_header(SIM_CTL_GET_STATE)));
   }
+}
+
+void SimClient::request_asset(const assets::AssetId& id) {
+  if (assets_.contains(id) || std::ranges::any_of(asset_requests_, [&](const auto& r) { return r.second == id; })) {
+    return;
+  }
+  const std::uint32_t request_id = next_request_id_++;
+  sim_ctl_get_asset request{.header = make_header(SIM_CTL_GET_ASSET, request_id), .asset = {}};
+  std::memcpy(request.asset, id.data(), id.size());
+  asset_requests_.emplace(request_id, id);
+  send(to_bytes(request));
+}
+
+const std::vector<std::byte>* SimClient::asset(const assets::AssetId& id) const {
+  const auto found = assets_.find(id);
+  return found != assets_.end() ? &found->second : nullptr;
 }
 
 void SimClient::set_paused(bool paused) {
@@ -88,17 +107,29 @@ void SimClient::handle_message(std::span<const std::byte> message, std::vector<U
     throw std::invalid_argument{"a message of another protocol version"};
   }
   switch (header.type) {
-    case SIM_VIEW_VEHICLES:
-      roster_ = decode_vehicles(message);
-      break;
-    case SIM_VIEW_OBSTACLES:
+    case SIM_VIEW_OBJECTS: {
+      objects_ = decode_objects(message);
+      // The vehicles and obstacles, by name, for matching states and snapshots to.
+      auto roster = std::make_shared<runtime::Roster>();
+      auto obstacles = std::make_shared<runtime::Obstacles>();
+      roster->version = objects_->roster_version;
+      obstacles->version = objects_->obstacles_version;
+      for (const SceneObject& object : objects_->objects) {
+        if (object.kind == ObjectKind::vehicle) {
+          roster->vehicles.push_back({.name = object.name, .model = {}, .initial_state = {}});
+        } else if (object.kind == ObjectKind::obstacle) {
+          runtime::Obstacle obstacle;
+          obstacle.name = object.name;
+          obstacles->obstacles.push_back(std::move(obstacle));
+        }
+        request_asset(object.visual.asset);
+      }
+      roster_ = std::move(roster);
+      obstacles_ = std::move(obstacles);
       // Obstacles don't move with the vehicles, so they needn't wait for a state.
-      obstacles_ = decode_obstacles(message);
       snapshot_.obstacles = obstacles_;
       break;
-    case SIM_VIEW_TERRAIN:
-      snapshot_.terrain = decode_terrain(message);
-      break;
+    }
     case SIM_VIEW_STATE: {
       // States for vehicles that are already gone again are skipped.
       [[maybe_unused]] const bool current = decode_state(message, roster_, snapshot_);
@@ -115,6 +146,34 @@ void SimClient::handle_message(std::span<const std::byte> message, std::vector<U
       } catch (const std::system_error& error) {
         // Asks for the state over the socket instead.
         std::println(stderr, "warning: could not map the simulator's snapshots: {}", error.what());
+      }
+      break;
+    }
+    case SIM_VIEW_ASSET: {
+      if (message.size() != sizeof(sim_view_asset) || fds.size() != 1) {
+        throw std::invalid_argument{"an asset message without its memfd"};
+      }
+      const auto answer = read_as<sim_view_asset>(message);
+      const auto request = asset_requests_.find(header.id);
+      if (request == asset_requests_.end() || answer.size > SIM_MAX_ASSET_SIZE ||
+          std::memcmp(answer.asset, request->second.data(), request->second.size()) != 0) {
+        throw std::invalid_argument{"an asset that wasn't asked for"};
+      }
+      std::vector<std::byte> contents;
+      if (answer.size > 0) {
+        const Mapping mapping{fds.front().get(), static_cast<std::size_t>(answer.size), false};
+        contents.assign(mapping.data(), mapping.data() + mapping.size());
+      }
+      assets_.emplace(request->second, std::move(contents));
+      asset_requests_.erase(request);
+      break;
+    }
+    case SIM_CTL_REPLY: {
+      // A refused request for an asset leaves it empty, rather than waited for.
+      const auto request = asset_requests_.find(header.id);
+      if (request != asset_requests_.end() && message.size() == sizeof(sim_ctl_reply)) {
+        assets_.emplace(request->second, std::vector<std::byte>{});
+        asset_requests_.erase(request);
       }
       break;
     }

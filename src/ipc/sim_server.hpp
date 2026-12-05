@@ -16,7 +16,9 @@
 #include <utility>
 #include <vector>
 
+#include "ipc/asset_store.hpp"
 #include "ipc/messages.hpp"
+#include "ipc/scene_objects.hpp"
 #include "ipc/snapshot_pool.hpp"
 #include "ipc/unix_socket.hpp"
 #include "runtime/sim_runner.hpp"
@@ -33,8 +35,9 @@ namespace sim::ipc {
 // the state of the vehicles.
 class SimServer {
  public:
-  // The runner must outlive the server, and not be running yet.
-  SimServer(std::filesystem::path socket_path, runtime::SimRunner& runner);
+  // The runner and assets must outlive the server, and the runner not be running
+  // yet. Clients add assets to, and fetch them from, `assets`.
+  SimServer(std::filesystem::path socket_path, runtime::SimRunner& runner, AssetStore& assets);
   ~SimServer();
 
   SimServer(const SimServer&) = delete;
@@ -49,18 +52,16 @@ class SimServer {
     UniqueFd fd;
     std::uint64_t id = 0;  // Numbered from 1 in the order clients connected.
     bool subscribed = false;
-    // Subscribers only: whether the current vehicles and obstacles were sent, and the
-    // drawings that changed since they were last sent.
-    bool roster_sent = false;
-    std::uint64_t sent_roster_version = 0;
-    bool obstacles_sent = false;
-    std::uint64_t sent_obstacles_version = 0;
-    bool terrain_sent = false;  // Terrain doesn't change, so once is enough.
+    // Subscribers only: the objects last sent, and the drawings that changed since
+    // they were last sent.
+    std::shared_ptr<const SceneObjects> sent_objects{};
     std::set<std::uint32_t> changed_drawings{};
     // Its place in the snapshot pool, if it has one, and its control region until
     // that has been sent.
     std::optional<std::size_t> snapshot_slot{};
     UniqueFd snapshot_control{};
+    // Assets it asked for that didn't fit in its socket yet, with the request ids.
+    std::vector<std::pair<std::uint32_t, assets::AssetId>> pending_assets{};
     bool blocked = false;  // Its socket was full; wait until it has room.
   };
   struct Reply;
@@ -68,9 +69,12 @@ class SimServer {
 
   void serve(const std::stop_token& stop);
   void receive(Client& client, std::span<std::byte> buffer);
-  void handle_message(Client& client, std::span<const std::byte> message);
+  void handle_message(Client& client, std::span<const std::byte> message, std::vector<UniqueFd>& fds);
   void handle_drawing(const Client& client, std::span<const std::byte> message);
-  void handle_request(Client& client, std::uint32_t type, std::span<const std::byte> message);
+  void handle_request(Client& client, std::uint32_t type, std::span<const std::byte> message,
+                      std::vector<UniqueFd>& fds);
+  // Sends the assets a client asked for, while its socket has room.
+  void send_assets(Client& client);
   // Applies the command, then answers the request if it asked for an answer.
   void submit(const Client& client, std::uint32_t request_id, runtime::Command command);
   void answer(const Client& client, std::uint32_t request_id, runtime::Status status, std::string_view message);
@@ -88,6 +92,8 @@ class SimServer {
 
   ListeningSocket listener_;
   runtime::SimRunner& runner_;
+  AssetStore& assets_;
+  ObjectMaker objects_;  // Only used by the server's thread.
   runtime::TripleBuffer<runtime::Snapshot>& snapshots_;
   // Shared with the runner, which writes snapshots into it.
   std::shared_ptr<SnapshotPool> snapshot_pool_;

@@ -3,12 +3,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
 
+#include "assets/sha256.hpp"
 #include "ipc/messages.hpp"
 #include "ipc/snapshot_pool.hpp"
 #include "ipc/unix_socket.hpp"
@@ -41,6 +43,14 @@ class SimClient {
   // first state arrives.
   [[nodiscard]] const runtime::Snapshot& snapshot() const { return snapshot_; }
   [[nodiscard]] const VizScene& drawings() const { return drawings_; }
+  // Everything there is to see. Its assets are asked for as it arrives.
+  [[nodiscard]] const std::shared_ptr<const SceneObjects>& objects() const { return objects_; }
+
+  // Asks for an asset once; a later receive() picks it up.
+  void request_asset(const assets::AssetId& id);
+  // An asset's contents, once they have arrived. Empty for one the simulator didn't
+  // have.
+  [[nodiscard]] const std::vector<std::byte>* asset(const assets::AssetId& id) const;
 
   void set_paused(bool paused);
   void reset();
@@ -54,9 +64,13 @@ class SimClient {
   std::vector<std::byte> buffer_;
   std::shared_ptr<const runtime::Roster> roster_;  // The latest; the snapshot's may be older.
   std::shared_ptr<const runtime::Obstacles> obstacles_;
+  std::shared_ptr<const SceneObjects> objects_;
   runtime::Snapshot snapshot_;
   VizScene drawings_;
   std::optional<SnapshotReader> snapshots_;
+  std::map<assets::AssetId, std::vector<std::byte>> assets_;
+  std::map<std::uint32_t, assets::AssetId> asset_requests_;  // Waiting for an answer, by request id.
+  std::uint32_t next_request_id_ = 1;
 };
 
 }  // namespace sim::ipc

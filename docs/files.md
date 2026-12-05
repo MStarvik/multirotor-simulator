@@ -15,8 +15,9 @@ provide later. Errors name the file, the line and the element.
 
 ## Vehicle files
 
-`vehicles/` has a quadrotor, a hexarotor and an octorotor, written by
-`multirotor-sim-make-vehicle`, which writes a vehicle file for any symmetric frame:
+`vehicles/` has a quadrotor, a hexarotor and an octorotor and their meshes,
+written by `multirotor-sim-make-vehicle`, which writes a vehicle file for any
+symmetric frame, and with `--output`, its mesh next to it:
 
 ```sh
 ./build/release/multirotor-sim-make-vehicle --rotors 6 --arm-length 0.3 --mass 1.5 --output hex.xml
@@ -39,6 +40,7 @@ A vehicle file has these elements, in any order:
   <sensor type="imu" name="imu" accel_noise_density="0.00186" accel_bias_random_walk="0.006"
           gyro_noise_density="0.00018665" gyro_bias_random_walk="3.8785e-05"/>
   <sensor type="barometer" name="barometer" rate="50" noise_stddev="1.5" drift_random_walk="0.2"/>
+  <visual asset="quadrotor.glb"/>
 </vehicle>
 ```
 
@@ -55,9 +57,22 @@ vehicle's position in the world.
 | `<cylinder>` | `diameter` and `height`, its axis along its own z; `position` and `rpy` as for a box |
 | `<sensor type="imu">`, exactly one | `name`, optional; noise densities `accel_noise_density` (m/s²/√Hz), `accel_bias_random_walk` (m/s³/√Hz), `gyro_noise_density` (rad/s/√Hz), `gyro_bias_random_walk` (rad/s²/√Hz), default 0. It samples every step. |
 | `<sensor type="barometer">`, exactly one | `name`, optional; `rate` (Hz); `noise_stddev` (Pa, white noise per sample), `drift_random_walk` (Pa/√s), `ground_altitude` (m above sea level at z = 0), default 0 |
+| `<visual>`, at most one | `asset`: a `.glb` file relative to the vehicle file, or an asset's name (`sha256:` and 64 hexadecimal digits) already added to the simulator; `scale` along the body axes, default `1 1 1`; `tint`, multiplying the mesh's colors, default `1 1 1` |
 
-Viewers don't draw the collision shape: until vehicles carry visual meshes, they
-draw every vehicle as a generated frame with its rotors and propellers.
+**How it looks** is up to its `<visual>`, a mesh in binary glTF (`.glb`), which
+viewers draw in place of the vehicle; the simulator never reads it, and it doesn't
+change what the vehicle collides with. glTF's +Z is the vehicle's forward, +Y its
+up and +X its left, so a model made facing forward in a 3D modelling tool faces
+forward in the simulator; its origin is the center of mass. Viewers draw the
+triangles of its default scene, with vertex colors and materials' base colors, but
+not textures. A vehicle without a `<visual>` is drawn as a frame made from its
+rotors. `multirotor-sim-make-vehicle --output` writes such a frame's mesh next to
+the vehicle file, as a starting point.
+
+A vehicle sent to a running simulator (`multirotor-sim-ctl spawn --file`) names its
+visual by the asset it was uploaded as, since the simulator can't read files on the
+sender's machine; `multirotor-sim-ctl` uploads the mesh and rewrites the name
+itself.
 
 ## Scene files
 

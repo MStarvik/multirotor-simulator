@@ -1,15 +1,19 @@
 #include "files/vehicle_file.hpp"
 
+#include <array>
 #include <format>
 #include <fstream>
 #include <iterator>
 #include <set>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 
 namespace sim::files {
 namespace {
+
+constexpr std::size_t max_asset_file_size = std::size_t{64} << 20;  // As the simulator takes.
 
 using xml::Attributes;
 using xml::format_number;
@@ -67,6 +71,41 @@ CollisionShape read_shape(const xml::Document& document, pugi::xml_node node) {
   return shape;
 }
 
+// Reads a .glb named by a vehicle file. Throws std::runtime_error if it can't.
+std::vector<std::byte> read_asset_file(const std::filesystem::path& path) {
+  const std::string contents = read_file(path);
+  const auto bytes = std::as_bytes(std::span{contents});
+  return {bytes.begin(), bytes.end()};
+}
+
+void read_visual(Attributes attributes, const std::filesystem::path* directory, Vehicle& vehicle) {
+  const std::string_view asset = attributes.required_text("asset");
+  runtime::Visual visual;
+  visual.scale = attributes.vec3("scale").value_or(Vec3{1.0, 1.0, 1.0});
+  if (const auto tint = attributes.vec3("tint")) {
+    visual.tint = {static_cast<float>(tint->x), static_cast<float>(tint->y), static_cast<float>(tint->z)};
+  }
+  attributes.finish();
+  if (!(visual.scale.x > 0.0 && visual.scale.y > 0.0 && visual.scale.z > 0.0)) {
+    attributes.fail("scale must be positive");
+  }
+  if (const auto id = assets::parse_asset_id(asset)) {
+    visual.asset = *id;
+  } else if (directory == nullptr) {
+    attributes.fail(std::format("asset must be an asset's name, \"sha256:\" and 64 hexadecimal digits, not '{}'; "
+                                "a file can only be named from a vehicle file on disk",
+                                asset));
+  } else {
+    std::vector<std::byte> contents = read_asset_file(*directory / asset);
+    if (contents.size() > max_asset_file_size) {
+      attributes.fail(std::format("{} is larger than 64 MiB", asset));
+    }
+    visual.asset = assets::sha256(contents);
+    vehicle.assets.try_emplace(visual.asset, std::move(contents));
+  }
+  vehicle.visual = visual;
+}
+
 // Returns the sensor's type.
 std::string read_sensor(Attributes attributes, SensorParams& sensors, std::set<std::string>& names) {
   if (const auto name = attributes.text("name")) {
@@ -98,8 +137,10 @@ std::string read_sensor(Attributes attributes, SensorParams& sensors, std::set<s
 
 namespace detail {
 
-MultirotorModel read_vehicle(const xml::Document& document, pugi::xml_node node) {
-  MultirotorModel model;
+Vehicle read_vehicle(const xml::Document& document, pugi::xml_node node, const std::filesystem::path* directory) {
+  Vehicle vehicle;
+  MultirotorModel& model = vehicle.model;
+  int visuals = 0;
   int bodies = 0;
   int propulsions = 0;
   int collisions = 0;
@@ -122,6 +163,11 @@ MultirotorModel read_vehicle(const xml::Document& document, pugi::xml_node node)
       for (const pugi::xml_node shape : document.children(child)) {
         model.collision.push_back(read_shape(document, shape));
       }
+    } else if (name == "visual") {
+      if (++visuals > 1) {
+        document.fail(child, "a vehicle has at most one <visual>");
+      }
+      read_visual({document, child}, directory, vehicle);
     } else if (name == "sensor") {
       const std::string type = read_sensor({document, child}, model.sensors, sensor_names);
       ++(type == "imu" ? imus : barometers);
@@ -145,15 +191,15 @@ MultirotorModel read_vehicle(const xml::Document& document, pugi::xml_node node)
   } catch (const std::invalid_argument& error) {
     document.fail(node, error.what());
   }
-  return model;
+  return vehicle;
 }
 
 }  // namespace detail
 
-MultirotorModel parse_vehicle(std::string_view text) {
+Vehicle parse_vehicle(std::string_view text) {
   const xml::Document document{text, "vehicle"};
   Attributes{document, document.root()}.finish();
-  return detail::read_vehicle(document, document.root());
+  return detail::read_vehicle(document, document.root(), nullptr);
 }
 
 std::string read_file(const std::filesystem::path& path) {
@@ -169,16 +215,20 @@ std::string read_file(const std::filesystem::path& path) {
   return std::move(contents).str();
 }
 
-MultirotorModel load_vehicle(const std::filesystem::path& path) {
+Vehicle load_vehicle(const std::filesystem::path& path) {
   const std::string text = read_file(path);
   try {
-    return parse_vehicle(text);
+    const xml::Document document{text, "vehicle"};
+    Attributes{document, document.root()}.finish();
+    const std::filesystem::path directory = path.parent_path();
+    return detail::read_vehicle(document, document.root(), &directory);
   } catch (const std::invalid_argument& error) {
     throw std::invalid_argument{std::format("{}: {}", path.native(), error.what())};
   }
 }
 
-std::string write_vehicle(const MultirotorModel& model) {
+std::string write_vehicle(const MultirotorModel& model, const std::optional<runtime::Visual>& visual,
+                          std::string_view asset_file) {
   std::string out;
   auto line = std::back_inserter(out);
   std::format_to(line, "<vehicle xmlns=\"{}\">\n", xml::core_namespace);
@@ -220,6 +270,17 @@ std::string write_vehicle(const MultirotorModel& model) {
     }
   }
   out += "  </collision>\n";
+
+  if (visual) {
+    std::format_to(line, "  <visual asset=\"{}\"", asset_file.empty() ? assets::to_string(visual->asset) : asset_file);
+    if (visual->scale.x != 1.0 || visual->scale.y != 1.0 || visual->scale.z != 1.0) {
+      std::format_to(line, " scale=\"{}\"", format_vec3(visual->scale));
+    }
+    if (visual->tint != std::array{1.0f, 1.0f, 1.0f}) {
+      std::format_to(line, " tint=\"{}\"", format_vec3({visual->tint[0], visual->tint[1], visual->tint[2]}));
+    }
+    out += "/>\n";
+  }
 
   const ImuParams& imu = model.sensors.imu;
   std::format_to(line,

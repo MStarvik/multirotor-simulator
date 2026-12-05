@@ -25,7 +25,7 @@ std::string read_name(Attributes& attributes) {
 }
 
 runtime::VehicleSpec read_vehicle(const xml::Document& document, pugi::xml_node node,
-                                  const std::filesystem::path& directory) {
+                                  const std::filesystem::path& directory, SceneFile& scene) {
   Attributes attributes{document, node};
   runtime::VehicleSpec vehicle{.name = read_name(attributes), .model = {}, .initial_state = {}};
   vehicle.initial_state.position = attributes.vec3("position").value_or(Vec3{});
@@ -36,14 +36,13 @@ runtime::VehicleSpec read_vehicle(const xml::Document& document, pugi::xml_node 
   const auto file = attributes.text("file");
   attributes.finish();
 
-  if (file) {
-    if (!document.children(node).empty()) {
-      attributes.fail("takes either a file or the vehicle's elements, not both");
-    }
-    vehicle.model = load_vehicle(directory / *file);
-  } else {
-    vehicle.model = detail::read_vehicle(document, node);
+  if (file && !document.children(node).empty()) {
+    attributes.fail("takes either a file or the vehicle's elements, not both");
   }
+  Vehicle read = file ? load_vehicle(directory / *file) : detail::read_vehicle(document, node, &directory);
+  vehicle.model = std::move(read.model);
+  vehicle.visual = read.visual;
+  scene.assets.merge(read.assets);
   return vehicle;
 }
 
@@ -177,7 +176,7 @@ SceneFile parse_scene(std::string_view text, const std::filesystem::path& direct
   for (const pugi::xml_node child : document.children(document.root())) {
     const std::string_view name = child.name();
     if (name == "vehicle") {
-      runtime::VehicleSpec vehicle = read_vehicle(document, child, directory);
+      runtime::VehicleSpec vehicle = read_vehicle(document, child, directory, scene);
       if (std::ranges::contains(scene.vehicles, vehicle.name, &runtime::VehicleSpec::name)) {
         document.fail(child, std::format("there are two vehicles named '{}'", vehicle.name));
       }

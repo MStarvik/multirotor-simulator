@@ -1,7 +1,9 @@
 #include <charconv>
 #include <cstdio>
 #include <cstdlib>
+#include <cstddef>
 #include <exception>
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <print>
@@ -10,13 +12,18 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <vector>
 
+#include "assets/glb.hpp"
+#include "assets/sha256.hpp"
+#include "assets/shapes.hpp"
 #include "files/vehicle_file.hpp"
 #include "sim/multirotor.hpp"
 
 // Writes a vehicle file for a symmetric frame: identical rotors evenly spaced on a
 // circle, alternating spin direction. The shorthand for vehicles that don't need a
-// file written by hand.
+// file written by hand. With --output, also writes its visual mesh next to it, as a
+// .glb to start from in a 3D modelling tool.
 
 namespace {
 
@@ -27,7 +34,8 @@ Writes a vehicle file for a symmetric multirotor frame.
   --rotors N        number of rotors; even, 4 to 12 (default: 4)
   --arm-length M    distance from the center to each rotor in meters (default: 0.225)
   --mass KG         mass in kilograms (default: 1.0)
-  --output FILE     write to FILE instead of standard output
+  --output FILE     write to FILE instead of standard output, and the vehicle's
+                    visual mesh next to it, with the extension .glb
   --help            show this help
 )";
 
@@ -40,6 +48,15 @@ T parse_number(std::string_view option, std::string_view text) {
     throw std::invalid_argument{std::format("invalid value for {}: '{}'", option, text)};
   }
   return value;
+}
+
+void write(const std::filesystem::path& path, std::span<const std::byte> contents) {
+  std::ofstream file{path, std::ios::binary};
+  file.write(reinterpret_cast<const char*>(contents.data()), static_cast<std::streamsize>(contents.size()));
+  file.close();
+  if (!file) {
+    throw std::runtime_error{std::format("could not write {}", path.native())};
+  }
 }
 
 int run(std::span<char* const> args) {
@@ -69,17 +86,20 @@ int run(std::span<char* const> args) {
     }
   }
 
-  const std::string vehicle = sim::files::write_vehicle(sim::make_multirotor(frame));
+  const sim::MultirotorModel model = sim::make_multirotor(frame);
   if (output.empty()) {
-    std::print("{}", vehicle);
+    // Without a mesh of its own, the simulator draws it the same way.
+    std::print("{}", sim::files::write_vehicle(model));
     return EXIT_SUCCESS;
   }
-  std::ofstream file{output, std::ios::binary};
-  file << vehicle;
-  file.close();
-  if (!file) {
-    throw std::runtime_error{std::format("could not write {}", output)};
-  }
+  const std::filesystem::path path = output;
+  std::filesystem::path mesh_path = path;
+  mesh_path.replace_extension(".glb");
+  const std::vector<std::byte> mesh = sim::assets::write_glb(sim::assets::make_multirotor_mesh(model));
+  const sim::runtime::Visual visual{.asset = sim::assets::sha256(mesh)};
+  write(mesh_path, std::as_bytes(std::span{mesh}));
+  const std::string vehicle = sim::files::write_vehicle(model, visual, mesh_path.filename().native());
+  write(path, std::as_bytes(std::span{vehicle}));
   return EXIT_SUCCESS;
 }
 

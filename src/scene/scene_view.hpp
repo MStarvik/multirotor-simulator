@@ -2,11 +2,17 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <map>
+#include <optional>
 #include <memory>
 #include <span>
+#include <array>
 #include <vector>
 
+#include "assets/sha256.hpp"
 #include "ipc/messages.hpp"
+#include "ipc/scene_objects.hpp"
 #include "render/scene.hpp"
 #include "runtime/options.hpp"
 #include "runtime/sim_runner.hpp"
@@ -19,9 +25,13 @@ struct CameraSettings {
   Vec3 position{-8.0, -8.0, -3.0};  // CameraMode::fixed only: world frame, m.
 };
 
-// What is shown for a simulation snapshot: the ground and terrain, the obstacles,
-// the vehicles, everyone's drawings, and a camera following one of the vehicles. Shared by the viewer and
-// the video recorder, so they show the same thing.
+// Gives an asset's contents, or null while it isn't there yet.
+using AssetSource = std::function<const std::vector<std::byte>*(const assets::AssetId&)>;
+
+// What is shown for a simulation snapshot: the ground, the objects (vehicles,
+// obstacles and terrain, each drawn from its asset), everyone's drawings, and a
+// camera following one of the vehicles. Shared by the viewer and the video
+// recorder, so they show the same thing.
 class SceneView {
  public:
   explicit SceneView(const CameraSettings& camera);
@@ -29,10 +39,12 @@ class SceneView {
   // The meshes to create the renderer with; frames refer to them by index.
   [[nodiscard]] std::span<const render::Mesh> meshes() const { return meshes_; }
 
-  // Builds meshes for the vehicles, obstacles and terrain if they changed. Returns whether
-  // meshes() changed, so that the renderer needs them again. Call with each
-  // snapshot before frame().
-  [[nodiscard]] bool update_meshes(const runtime::Snapshot& snapshot);
+  // Builds meshes for the objects if they changed, or if assets they wait for have
+  // arrived. Returns whether meshes() changed, so that the renderer needs them
+  // again. Call with each snapshot before frame(). An object whose asset isn't
+  // there yet, or isn't a valid .glb, isn't drawn.
+  [[nodiscard]] bool update_meshes(const std::shared_ptr<const ipc::SceneObjects>& objects,
+                                   const AssetSource& assets);
 
   // Rebuilds the drawings' geometry if they changed since the last call. After
   // switching to drawings from another source, call forget_drawings() first.
@@ -51,13 +63,22 @@ class SceneView {
 
  private:
   CameraSettings camera_;
-  // The ground, the terrain, each obstacle, then each vehicle in roster order.
+  struct Variant {
+    assets::AssetId asset;
+    std::array<float, 3> tint;
+    bool greyed;
+    auto operator<=>(const Variant&) const = default;
+  };
+
+  // The ground, then a mesh for each asset, tint and greying the objects use.
   std::vector<render::Mesh> meshes_;
-  std::size_t first_vehicle_mesh_ = 0;
-  // What meshes_ were built for.
-  std::shared_ptr<const runtime::Roster> roster_;
-  std::shared_ptr<const runtime::Obstacles> obstacles_;
-  std::shared_ptr<const runtime::Terrain> terrain_;
+  std::map<assets::AssetId, render::Mesh> decoded_;  // Assets that have arrived, as meshes.
+  // What meshes_ were built for, and each object's mesh, and greyed mesh for a
+  // vehicle without a flight controller, if its asset is there.
+  std::shared_ptr<const ipc::SceneObjects> objects_;
+  bool waiting_for_assets_ = false;
+  std::vector<std::optional<std::size_t>> object_meshes_;
+  std::vector<std::optional<std::size_t>> greyed_meshes_;
   bool have_drawings_ = false;
   std::uint64_t drawings_version_ = 0;
   std::vector<render::Vertex> drawing_vertices_;

@@ -15,6 +15,7 @@
 
 #include <multirotor_sim/sim.h>
 
+#include "ipc/scene_objects.hpp"
 #include "runtime/sim_runner.hpp"
 
 // Converts between simulator socket messages (multirotor_sim/sim.h) and the
@@ -80,11 +81,9 @@ struct SpawnRequest {
 inline constexpr std::size_t max_message_size =
     std::max({sizeof(sim_viz_path) + SIM_VIZ_MAX_PATH_POINTS * sizeof(Float3),
               sizeof(sim_ctl_spawn_vehicle) + SIM_MAX_VEHICLE_FILE_SIZE,
-              sizeof(sim_view_vehicles) + SIM_MAX_VEHICLES * sizeof(sim_view_vehicle),
-              sizeof(sim_view_obstacles) + SIM_MAX_OBSTACLES * sizeof(sim_obstacle),
+              sizeof(sim_view_objects) + (SIM_MAX_VEHICLES + SIM_MAX_OBSTACLES + 1) * sizeof(sim_view_object),
               sizeof(sim_view_scene) + SIM_MAX_VEHICLES * sizeof(sim_view_scene_vehicle) +
-                  SIM_MAX_OBSTACLES * sizeof(sim_obstacle),
-              sizeof(sim_view_terrain) + SIM_MAX_TERRAIN_SAMPLES * SIM_MAX_TERRAIN_SAMPLES * sizeof(float)});
+                  SIM_MAX_OBSTACLES * sizeof(sim_obstacle)});
 
 template <typename T>
 [[nodiscard]] T read_as(std::span<const std::byte> bytes) {
@@ -117,23 +116,14 @@ void write_name(std::string_view name, char (&to)[SIM_NAME_SIZE]);
 [[nodiscard]] std::vector<std::byte> encode_spawn(std::uint32_t request_id, const SpawnRequest& request);
 [[nodiscard]] SpawnRequest decode_spawn(std::span<const std::byte> message);
 
-// SIM_VIEW_VEHICLES. Only what a viewer needs survives the trip: names, controller
-// kinds, and the rotors' layout and propeller size.
-[[nodiscard]] std::vector<std::byte> encode_vehicles(const runtime::Roster& roster);
-[[nodiscard]] std::shared_ptr<const runtime::Roster> decode_vehicles(std::span<const std::byte> message);
+// SIM_VIEW_OBJECTS. Decoding checks the counts and kinds, not the values.
+[[nodiscard]] std::vector<std::byte> encode_objects(const SceneObjects& objects);
+[[nodiscard]] std::shared_ptr<const SceneObjects> decode_objects(std::span<const std::byte> message);
 
-// An obstacle, for SIM_CTL_SET_OBSTACLE and SIM_VIEW_OBSTACLES. Decoding doesn't
-// check the values; the runner does.
+// An obstacle, for SIM_CTL_SET_OBSTACLE and SIM_VIEW_SCENE. Decoding doesn't check
+// the values; the runner does.
 [[nodiscard]] sim_obstacle encode_obstacle(const runtime::Obstacle& obstacle);
 [[nodiscard]] runtime::Obstacle decode_obstacle(const sim_obstacle& obstacle);
-
-// SIM_VIEW_OBSTACLES.
-[[nodiscard]] std::vector<std::byte> encode_obstacles(const runtime::Obstacles& obstacles);
-[[nodiscard]] std::shared_ptr<const runtime::Obstacles> decode_obstacles(std::span<const std::byte> message);
-
-// SIM_VIEW_TERRAIN. Heights travel as floats.
-[[nodiscard]] std::vector<std::byte> encode_terrain(const runtime::Terrain& terrain);
-[[nodiscard]] std::shared_ptr<const runtime::Terrain> decode_terrain(std::span<const std::byte> message);
 
 // SIM_VIEW_STATE. Only the time, pause, real-time factor and the vehicles'
 // positions, attitudes, waiting and connection survive the trip. Decoding leaves the

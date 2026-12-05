@@ -27,8 +27,9 @@ Wayland (`wayland-client`, `wayland-scanner`, `wayland-protocols`) and
 `xkbcommon`. The viewer needs a Wayland compositor and a Vulkan 1.4 GPU. Recording
 video needs a Vulkan 1.4 GPU and `ffmpeg` with VP9 (libvpx) or AV1 (SVT-AV1), but no
 display. The first configure downloads [Jolt Physics](https://github.com/jrouwe/JoltPhysics),
-which moves the vehicles and resolves their contacts, and
-[pugixml](https://github.com/zeux/pugixml), which reads vehicle and scene files.
+which moves the vehicles and resolves their contacts,
+[pugixml](https://github.com/zeux/pugixml), which reads vehicle and scene files,
+and [cgltf](https://github.com/jkuhlmann/cgltf), which reads vehicles' meshes.
 
 ```sh
 cmake --preset release            # or: debug, debug-clang
@@ -54,7 +55,7 @@ Builds go to `build/<preset>/`. Debug builds enable the Vulkan validation layers
 ./build/release/multirotor-sim-pilot --demo
 
 # Acro: the sticks set rates and thrust; --demo then flies a flip
-./build/release/multirotor-sim --viewer &
+./build/release/multirotor-sim --scene scenes/demo.xml --viewer &
 ./build/release/multirotor-sim-pilot --mode rate
 
 # Record a video of the demo flight, rendered offscreen
@@ -142,10 +143,12 @@ with none, and vehicles and obstacles can be added and removed while it runs, wi
 `multirotor-sim-ctl` or any client of the simulator socket. Vehicles and scenes are
 XML files, described in [docs/files.md](docs/files.md); `vehicles/` and `scenes/`
 have examples, and `multirotor-sim-make-vehicle` writes a vehicle file for any
-symmetric frame. Vehicles collide with the ground and terrain, with obstacles and
+symmetric frame. A vehicle looks like the mesh its file names, a binary glTF
+(`.glb`) from any 3D modelling tool, which the simulator passes on to viewers.
+Vehicles collide with the ground and terrain, with obstacles and
 with each other. Obstacles are fixed in place, or, given a mass, pushable: vehicles
 push them about and they fall, and a reset puts them back where they were placed.
-Viewers don't show pushed obstacles moving yet. Each vehicle waits for its own flight
+Each vehicle waits for its own flight
 controller, so the simulation doesn't start until every one has connected, and
 with `--unpaced`, a simulator without vehicles waits for one.
 
@@ -238,6 +241,7 @@ somewhere other than `$XDG_RUNTIME_DIR/multirotor-sim`.
 | `src/control` | The attitude controller that `multirotor-sim-pilot` flies with |
 | `src/ipc` | The SITL and simulator sockets, and the directory that holds them |
 | `src/files` | Vehicle and scene files |
+| `src/assets` | Visual meshes: reading and writing `.glb`, SHA-256 names, and the built-in meshes |
 | `src/app` | Sets up the simulation, its scene and its flight controllers from the options, for all programs |
 | `src/scene` | What is drawn for a snapshot, shared by the viewer and the recorder |
 | `src/platform`, `src/render` | Wayland window; Vulkan rendering to a window or offscreen |
@@ -269,6 +273,6 @@ directory, with their wire formats defined as C headers in `protocol/multirotor_
 
 ## Design
 
-[docs/design.md](docs/design.md) describes where the simulator is heading: visual
-meshes shared with viewers, poses shared through shared memory, and sensors as
-modules.
+[docs/design.md](docs/design.md) describes where the simulator is heading, such as
+sensors as modules, and why it is built the way it is: visual meshes passed to
+viewers as assets, and poses shared through snapshots in shared memory.

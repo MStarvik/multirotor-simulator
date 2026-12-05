@@ -2,21 +2,20 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <print>
+#include <stdexcept>
 #include <numbers>
 #include <utility>
 
+#include "assets/glb.hpp"
 #include "scene/meshes.hpp"
 #include "scene/transform.hpp"
 
 namespace sim::scene {
 namespace {
 
-// Indices into meshes_.
-constexpr std::size_t ground_mesh = 0;
-constexpr std::size_t terrain_mesh = 1;
-// Then one per obstacle, and two per vehicle: as it is, and greyed out while its
-// flight controller is disconnected.
-constexpr std::size_t first_obstacle_mesh = 2;
+constexpr std::size_t ground_mesh = 0;  // In meshes_.
 
 constexpr double ground_tile_size = 1.0;  // m
 // Large enough that the edge is always past the fog in mesh.frag, which hides it.
@@ -38,36 +37,66 @@ constexpr std::array sky_color{0.42f, 0.60f, 0.85f, 1.0f};  // Also the fog colo
 
 SceneView::SceneView(const CameraSettings& camera)
     : camera_{camera},
-      meshes_{make_ground_mesh(ground_tile_size, ground_tiles_per_side), render::Mesh{}},
-      first_vehicle_mesh_{first_obstacle_mesh} {}
+      meshes_{make_ground_mesh(ground_tile_size, ground_tiles_per_side)} {}
 
-bool SceneView::update_meshes(const runtime::Snapshot& snapshot) {
+bool SceneView::update_meshes(const std::shared_ptr<const ipc::SceneObjects>& objects, const AssetSource& assets) {
   // By identity, not version, since they may come from another simulator.
-  if (snapshot.roster == roster_ && snapshot.obstacles == obstacles_ && snapshot.terrain == terrain_) {
+  if (objects == objects_ && !waiting_for_assets_) {
     return false;
   }
-  if (snapshot.terrain != terrain_) {
-    terrain_ = snapshot.terrain;
-    meshes_[terrain_mesh] = terrain_ ? make_terrain_mesh(*terrain_) : render::Mesh{};
+  bool decoded_any = false;
+  waiting_for_assets_ = false;
+  if (objects) {
+    for (const ipc::SceneObject& object : objects->objects) {
+      const assets::AssetId& id = object.visual.asset;
+      if (decoded_.contains(id)) {
+        continue;
+      }
+      const std::vector<std::byte>* contents = assets(id);
+      if (contents == nullptr) {
+        waiting_for_assets_ = true;
+        continue;
+      }
+      render::Mesh mesh;
+      try {
+        mesh = assets::read_glb(*contents);
+      } catch (const std::invalid_argument& error) {
+        std::println(stderr, "warning: can't draw {} with asset {}: {}", object.name, assets::to_string(id),
+                     error.what());
+      }
+      decoded_.emplace(id, std::move(mesh));
+      decoded_any = true;
+    }
   }
-  if (snapshot.obstacles != obstacles_ || snapshot.roster != roster_) {
-    // The vehicles come after the obstacles, so either changing rebuilds both.
-    obstacles_ = snapshot.obstacles;
-    roster_ = snapshot.roster;
-    meshes_.resize(first_obstacle_mesh);
-    if (obstacles_) {
-      for (const runtime::Obstacle& obstacle : obstacles_->obstacles) {
-        meshes_.push_back(make_obstacle_mesh(obstacle));
-      }
+  if (objects == objects_ && !decoded_any) {
+    return false;
+  }
+  objects_ = objects;
+
+  meshes_.resize(ground_mesh + 1);
+  object_meshes_.clear();
+  greyed_meshes_.clear();
+  std::map<Variant, std::size_t> variants;
+  const auto variant = [&](const runtime::Visual& visual, bool greyed) -> std::optional<std::size_t> {
+    const auto mesh = decoded_.find(visual.asset);
+    if (mesh == decoded_.end() || mesh->second.vertices.empty()) {
+      return std::nullopt;
     }
-    first_vehicle_mesh_ = meshes_.size();
-    if (roster_) {
-      for (const runtime::VehicleSpec& vehicle : roster_->vehicles) {
-        render::Mesh mesh = make_multirotor_mesh(vehicle.model);
-        meshes_.push_back(greyed(mesh));
-        meshes_.push_back(std::move(mesh));
+    const auto [entry, added] = variants.try_emplace({visual.asset, visual.tint, greyed}, meshes_.size());
+    if (added) {
+      render::Mesh tinted = mesh->second;
+      for (render::Vertex& vertex : tinted.vertices) {
+        for (std::size_t c = 0; c < 3; ++c) {
+          vertex.color[c] *= visual.tint[c];
+        }
       }
+      meshes_.push_back(greyed ? scene::greyed(std::move(tinted)) : std::move(tinted));
     }
+    return entry->second;
+  };
+  for (const ipc::SceneObject& object : objects_ ? objects_->objects : std::vector<ipc::SceneObject>{}) {
+    object_meshes_.push_back(variant(object.visual, false));
+    greyed_meshes_.push_back(object.kind == ipc::ObjectKind::vehicle ? variant(object.visual, true) : std::nullopt);
   }
   return true;
 }
@@ -129,25 +158,30 @@ render::FrameView SceneView::frame(const runtime::Snapshot& snapshot, std::size_
 
   items_.clear();
   items_.push_back({.mesh = ground_mesh, .model = translation(ground_offset)});
-  if (!meshes_[terrain_mesh].vertices.empty()) {
-    items_.push_back({.mesh = terrain_mesh, .model = translation({})});
-  }
-  // Where each obstacle is now, or without poses for these obstacles, where it was
-  // placed.
-  const std::size_t obstacles = first_vehicle_mesh_ - first_obstacle_mesh;
-  for (std::size_t i = 0; obstacles_ && i < obstacles; ++i) {
-    const runtime::Obstacle& placed = obstacles_->obstacles[i];
-    const Pose pose = snapshot.obstacles == obstacles_ && i < snapshot.obstacle_poses.size()
-                          ? snapshot.obstacle_poses[i]
-                          : Pose{.position = placed.position, .attitude = from_euler({.yaw = placed.yaw})};
-    items_.push_back({.mesh = first_obstacle_mesh + i, .model = rigid_transform(pose.position, pose.attitude)});
-  }
-  // Only vehicles with meshes, in case update_meshes() wasn't called.
-  const std::size_t vehicles = std::min(snapshot.vehicles.size(), (meshes_.size() - first_vehicle_mesh_) / 2);
-  for (std::size_t i = 0; i < vehicles; ++i) {
-    const runtime::VehicleSnapshot& shown = snapshot.vehicles[i];
-    const std::size_t mesh = first_vehicle_mesh_ + 2 * i + (shown.controller_connected ? 1 : 0);
-    items_.push_back({.mesh = mesh, .model = rigid_transform(shown.state.position, shown.state.attitude)});
+  const std::vector<ipc::SceneObject> no_objects;
+  const std::vector<ipc::SceneObject>& objects = objects_ ? objects_->objects : no_objects;
+  // The snapshot's vehicles and obstacles are these objects' if their versions match.
+  const bool vehicles_match = objects_ && snapshot.roster && snapshot.roster->version == objects_->roster_version;
+  const bool obstacles_match =
+      objects_ && snapshot.obstacles && snapshot.obstacles->version == objects_->obstacles_version;
+  for (std::size_t i = 0; i < objects.size() && i < object_meshes_.size(); ++i) {
+    const ipc::SceneObject& object = objects[i];
+    Pose pose = object.pose;
+    std::optional<std::size_t> mesh = object_meshes_[i];
+    if (object.kind == ipc::ObjectKind::vehicle && vehicles_match && object.index < snapshot.vehicles.size()) {
+      const runtime::VehicleSnapshot& shown = snapshot.vehicles[object.index];
+      pose = {.position = shown.state.position, .attitude = shown.state.attitude};
+      if (!shown.controller_connected) {
+        mesh = greyed_meshes_[i];
+      }
+    } else if (object.kind == ipc::ObjectKind::obstacle && obstacles_match &&
+               object.index < snapshot.obstacle_poses.size()) {
+      pose = snapshot.obstacle_poses[object.index];
+    }
+    if (mesh) {
+      items_.push_back(
+          {.mesh = *mesh, .model = multiply(rigid_transform(pose.position, pose.attitude), scaling(object.visual.scale))});
+    }
   }
   return {
       .view_projection = view_projection,

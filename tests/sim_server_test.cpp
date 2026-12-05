@@ -5,6 +5,7 @@
 // Usage: sim-server-test <directory for the socket>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -21,12 +22,18 @@
 #include <thread>
 #include <vector>
 
+#include <fcntl.h>
 #include <poll.h>
+#include <sys/mman.h>
+#include <unistd.h>
 #include <sys/socket.h>
 
 #include <multirotor_sim/sim.h>
 
+#include "assets/glb.hpp"
+#include "assets/sha256.hpp"
 #include "files/vehicle_file.hpp"
+#include "ipc/asset_store.hpp"
 #include "ipc/messages.hpp"
 #include "ipc/sim_client.hpp"
 #include "ipc/sim_server.hpp"
@@ -166,15 +173,15 @@ bool receive_until(sim::ipc::SimClient& client, Condition condition) {
 
 // The largest terrain there can be, away from the vehicles.
 sim::runtime::Terrain make_terrain() {
-  sim::runtime::Terrain terrain{.geometry = {.rows = SIM_MAX_TERRAIN_SAMPLES,
-                                             .columns = SIM_MAX_TERRAIN_SAMPLES,
+  sim::runtime::Terrain terrain{.geometry = {.rows = sim::max_terrain_samples,
+                                             .columns = sim::max_terrain_samples,
                                              .heights = {},
                                              .length = 50.0,
                                              .width = 40.0,
                                              .north = 100.0,
                                              .east = -100.0},
                                 .color = {0.1f, 0.2f, 0.3f}};
-  for (std::size_t i = 0; i < SIM_MAX_TERRAIN_SAMPLES * SIM_MAX_TERRAIN_SAMPLES; ++i) {
+  for (std::size_t i = 0; i < sim::max_terrain_samples * sim::max_terrain_samples; ++i) {
     terrain.geometry.heights.push_back(static_cast<double>(i % 7) * 0.25);
   }
   return terrain;
@@ -184,16 +191,31 @@ void test_subscriber(const std::filesystem::path& socket) {
   sim::ipc::SimClient viewer{socket};
   check(receive_until(viewer, [&] { return viewer.snapshot().vehicles.size() == 1; }),
         "a subscriber gets the vehicles and their state");
-  check(receive_until(viewer, [&] { return viewer.snapshot().terrain != nullptr; }), "a subscriber gets the terrain");
-  if (const auto& terrain = viewer.snapshot().terrain) {
-    const sim::runtime::Terrain sent = make_terrain();
-    check(terrain->geometry.rows == sent.geometry.rows && terrain->geometry.columns == sent.geometry.columns &&
-              terrain->geometry.heights == sent.geometry.heights && terrain->geometry.width == 40.0 &&
-              terrain->geometry.east == -100.0 && terrain->color[2] == 0.3f,
-          "the terrain has its heights, size, center and color");
+  // Everything to see comes as objects, each drawn from an asset the viewer fetches.
+  const auto object = [&](sim::ipc::ObjectKind kind) -> const sim::ipc::SceneObject* {
+    const auto& objects = viewer.objects()->objects;
+    const auto found = std::ranges::find(objects, kind, &sim::ipc::SceneObject::kind);
+    return found != objects.end() ? &*found : nullptr;
+  };
+  const auto fetched = [&](const sim::ipc::SceneObject* found) {
+    return found != nullptr && viewer.asset(found->visual.asset) != nullptr &&
+           !viewer.asset(found->visual.asset)->empty();
+  };
+  check(receive_until(viewer, [&] { return fetched(object(sim::ipc::ObjectKind::terrain)); }),
+        "a subscriber gets the terrain, and its asset");
+  check(receive_until(viewer, [&] { return fetched(object(sim::ipc::ObjectKind::vehicle)); }),
+        "a subscriber gets the vehicles, and their assets");
+  if (const auto* terrain = object(sim::ipc::ObjectKind::terrain); fetched(terrain)) {
+    const sim::render::Mesh mesh = sim::assets::read_glb(*viewer.asset(terrain->visual.asset));
+    float highest = 0.0f;
+    for (const sim::render::Vertex& vertex : mesh.vertices) {
+      highest = std::min(highest, vertex.position[2]);  // Up is -z.
+    }
+    check(!mesh.vertices.empty() && highest == -1.5f, "the terrain's asset is its mesh");
   }
   check(viewer.snapshot().roster->vehicles.at(0).name == "alpha", "the vehicles have their names");
-  check(viewer.snapshot().roster->vehicles.at(0).model.rotors.size() == 4, "the vehicles have their rotors");
+  const sim::ipc::SceneObject* alpha = object(sim::ipc::ObjectKind::vehicle);
+  check(alpha != nullptr && alpha->name == "alpha" && alpha->index == 0, "a vehicle's object says which it is");
 
   UniqueFd drawer = connect_to(socket);
   send_marker(drawer, 1);
@@ -215,7 +237,13 @@ void test_subscriber(const std::filesystem::path& socket) {
   check(receive_reply(builder).status == SIM_OK, "an obstacle is added");
   check(receive_until(viewer, [&] { return viewer.snapshot().obstacles->obstacles.size() == 1; }),
         "a subscriber gets the obstacles");
-  check(viewer.snapshot().obstacles->obstacles.at(0).size.y == 4.0, "the obstacles have their size");
+  check(receive_until(viewer,
+                      [&] {
+                        const auto* wall = object(sim::ipc::ObjectKind::obstacle);
+                        return wall != nullptr && wall->name == "wall" && wall->visual.scale.y == 4.0 &&
+                               fetched(wall);
+                      }),
+        "an obstacle is drawn as a unit shape scaled to its size");
   obstacle.obstacle.size[2] = 0.0;
   obstacle.header.id = 31;
   send_message(builder, obstacle);
@@ -263,6 +291,47 @@ void test_snapshots(const std::filesystem::path& socket) {
     place_freed = receive_until(next, [&] { return next.has_snapshots(); });
   }
   check(place_freed, "a subscriber that goes frees its place");
+}
+
+// A memfd holding `contents`, sealed if asked.
+UniqueFd make_memfd(std::string_view contents, bool sealed) {
+  UniqueFd fd{::memfd_create("asset", MFD_CLOEXEC | MFD_ALLOW_SEALING)};
+  [[maybe_unused]] const ssize_t written = ::write(fd.get(), contents.data(), contents.size());
+  if (sealed) {
+    ::fcntl(fd.get(), F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW);
+  }
+  return fd;
+}
+
+// Assets are uploaded as sealed memfds, named by their SHA-256, and fetched again.
+void test_assets(const std::filesystem::path& socket) {
+  const UniqueFd uploader = connect_to(socket);
+  const auto upload = [&](std::uint32_t id, const UniqueFd& fd) {
+    const sim_header request = header(SIM_CTL_SET_ASSET, id);
+    const std::array fds{fd.get()};
+    [[maybe_unused]] const ssize_t sent =
+        sim::ipc::send_with_fds(uploader.get(), std::as_bytes(std::span{&request, 1}), fds);
+    return receive_reply(uploader);
+  };
+  constexpr std::string_view contents = "not really a mesh";
+  const sim::assets::AssetId id = sim::assets::sha256(std::as_bytes(std::span{contents}));
+  const sim_ctl_reply added = upload(60, make_memfd(contents, true));
+  check(added.status == SIM_OK && std::string_view{added.message} == sim::assets::to_string(id),
+        "an asset is added, and named by its SHA-256");
+  check(upload(61, make_memfd(contents, false)).status == SIM_INVALID, "an asset that could change is refused");
+  check(upload(62, make_memfd(contents, true)).status == SIM_OK, "adding an asset again is no change");
+
+  sim::ipc::SimClient viewer{socket};
+  sim::assets::AssetId missing{};
+  missing[0] = 1;
+  viewer.request_asset(id);
+  viewer.request_asset(missing);
+  check(receive_until(viewer, [&] { return viewer.asset(id) != nullptr && viewer.asset(missing) != nullptr; }),
+        "a viewer gets the assets it asks for, or hears they aren't there");
+  const std::vector<std::byte>* fetched = viewer.asset(id);
+  check(fetched != nullptr && std::ranges::equal(*fetched, std::as_bytes(std::span{contents})),
+        "a fetched asset is what was added");
+  check(viewer.asset(missing) != nullptr && viewer.asset(missing)->empty(), "a missing asset is empty");
 }
 
 std::optional<sim::ipc::Scene> get_scene(const UniqueFd& client, std::uint32_t id) {
@@ -367,12 +436,14 @@ int main(int argc, char** argv) {
                                  sim::runtime::AsFastAsPossible{}};
   runner.add_vehicle({.name = "alpha", .model = sim::make_multirotor({}), .initial_state = {}});
   runner.set_terrain(make_terrain());
-  const sim::ipc::SimServer server{socket, runner};
+  sim::ipc::AssetStore assets;
+  const sim::ipc::SimServer server{socket, runner, assets};
   {
     const std::jthread simulation{[&runner](std::stop_token stop) { runner.run(stop); }};
     test_drawings(server, socket);
     test_subscriber(socket);
     test_snapshots(socket);
+    test_assets(socket);
     test_scene(socket);
     test_spawn(socket);
     test_requests(socket);

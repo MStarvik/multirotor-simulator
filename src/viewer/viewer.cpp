@@ -86,7 +86,8 @@ void Viewer::run() {
       sent_input_ = input;
     }
 
-    if (scene_.update_meshes(snapshot)) {
+    const auto asset = [this](const assets::AssetId& id) { return client_ ? client_->asset(id) : nullptr; };
+    if (scene_.update_meshes(client_ ? client_->objects() : nullptr, asset)) {
       renderer_.set_meshes(scene_.meshes());
     }
     if (client_) {

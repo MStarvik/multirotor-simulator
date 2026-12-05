@@ -5,8 +5,8 @@ simulator is heading and why, so that each step can be built without reopening t
 decisions behind it. The [build order](#build-order) says what comes first; as each
 step lands, its part moves into the README and the protocol docs. The vehicle and
 scene files have landed, and are described in [files.md](files.md), as have
-pushable obstacles and terrain; so have the snapshots, described in
-[sim-protocol.md](sim-protocol.md#snapshots).
+pushable obstacles and terrain; so have the snapshots, objects and assets,
+described in [sim-protocol.md](sim-protocol.md#objects-and-assets).
 
 ## Principles
 
@@ -234,16 +234,20 @@ Cameras that viewers show are not sensors: they stay the viewers' own.
    `SIM_CTL_GET_STATE` in viewers. Not yet: scene buffers (the vehicles and
    obstacles still come over the socket, matched by version), reliable consumers
    asking for simulated times, and viewers importing buffers into Vulkan.
-3. **Objects and assets**: one scene of objects, built-in assets, uploaded meshes,
-   `<visual>`, viewers drawing assets.
+3. **Objects and assets** (done): one scene of objects (`SIM_VIEW_OBJECTS`, in
+   place of separate messages for vehicles, obstacles and terrain), built-in
+   assets, uploaded meshes (`SIM_CTL_SET_ASSET`, `SIM_CTL_GET_ASSET`), `<visual>` in
+   vehicle files, and viewers and the recorder drawing assets. Not yet: assets are
+   kept as long as the simulator rather than dropped once unused, viewers keep them
+   in memory rather than on disk, nodes aren't bound to animation channels, and
+   obstacles can't have meshes of their own.
 4. **Sensors**: the sensor interface, the IMU and barometer moved onto it, the
    generic sensor message.
 5. **Modules**, starting with the camera renderer.
 6. **Pushable and scripted obstacles, and terrain.** Pushable obstacles (a `mass`
-   on `<obstacle>`, poses in `runtime::Snapshot::obstacle_poses`) and terrain from
-   height files (`<terrain>`, sent to viewers as `SIM_VIEW_TERRAIN`) are done.
-   Viewers draw obstacles where they were placed until snapshots carry the poses
-   of pushed ones (step 2). Scripted obstacles remain.
+   on `<obstacle>`, their poses in snapshots) and terrain from height files
+   (`<terrain>`, drawn from an asset the simulator makes) are done. Scripted
+   obstacles remain.
 
 ## Open questions
 

@@ -85,10 +85,11 @@ int run(const runtime::Options& options, const sigset_t& waited_signals, const s
   files::SceneFile scene_file = app::read_scene(options);
   const ipc::SocketDirectory sockets{options.socket_directory};
   runtime::SimRunner runner = app::make_runner(options, sockets, clock);
-  const ipc::SimServer server{sockets.sim_socket(), runner};
+  ipc::AssetStore assets;
+  const ipc::SimServer server{sockets.sim_socket(), runner, assets};
   // After the simulator socket, so that a flight controller that is already
   // waiting finds it as soon as its SITL socket accepts it.
-  app::add_scene(std::move(scene_file), runner);
+  app::add_scene(std::move(scene_file), runner, assets);
 
   const auto wall_start = std::chrono::steady_clock::now();
   std::atomic<bool> diverged = false;

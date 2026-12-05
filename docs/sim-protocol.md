@@ -93,7 +93,9 @@ invalid file is refused with `SIM_INVALID`, and a message saying where it is wro
 The vehicle starts at `position` (world frame; `z` ≤ 0, since down is positive)
 with heading `yaw` (radians clockwise from north), and a reset puts it back there.
 Its name must be unique and valid as a file name: up to 32 letters, digits, `-`,
-`_` and `.`, not starting with `.`. `multirotor-sim-ctl spawn` sends a vehicle file,
+`_` and `.`, not starting with `.`. A vehicle file sent this way names its visual
+mesh by an asset's name, `sha256:` and 64 hexadecimal digits, of an asset added
+first with `SIM_CTL_SET_ASSET` (see [Objects and assets](#objects-and-assets)). `multirotor-sim-ctl spawn` sends a vehicle file,
 or one it generates like `multirotor-sim-make-vehicle`.
 
 Its flight controller connects to `<socket dir>/vehicles/<name>.sock`, which
@@ -137,20 +139,11 @@ if (reply.status != SIM_OK) {
 A viewer sends `SIM_CTL_SUBSCRIBE` (header only) once, and from then on is sent what
 it needs to show the simulation:
 
-- **`SIM_VIEW_VEHICLES`**: `sim_view_vehicles` (32 bytes: `roster_version`,
-  `count`), followed by `count` `sim_view_vehicle` (432 bytes each: `name`,
-  `rotor_count`, `propeller_radius`, and each rotor's `position[3]`
-  and `spin`). All vehicles, right after subscribing and whenever one comes or goes;
-  `roster_version` increases with every change.
-- **`SIM_VIEW_OBSTACLES`**: `sim_view_obstacles` (32 bytes: `version`, `count`),
-  followed by `count` `sim_obstacle`. All obstacles, right after subscribing and
-  whenever one comes, goes or changes.
-- **`SIM_VIEW_TERRAIN`**: `sim_view_terrain` (72 bytes: `rows`, `columns`,
-  `size[2]`, `center[2]`, `color[3]`), followed by `rows` × `columns` floats, the
-  heights in meters above the ground plane, row by row from the north and each row
-  from the west, as in a [height file](files.md#terrain). The terrain, right after
-  subscribing, if the simulator has one; it doesn't change while the simulator
-  runs. With the largest grid, 256 by 256, the message is about 260 KB.
+- **`SIM_VIEW_OBJECTS`**: `sim_view_objects` (40 bytes: `roster_version`,
+  `obstacles_version`, `count`), followed by `count` `sim_view_object` (168 bytes
+  each). Everything there is to see, right after subscribing and whenever something
+  comes, goes or changes: the vehicles, then the obstacles, then the terrain if
+  there is any. See [Objects and assets](#objects-and-assets).
 - **Drawings**: everyone's, as `SIM_VIZ_MARKER`, `SIM_VIZ_PATH` and `SIM_VIZ_REMOVE`
   messages like the ones clients send, but with `header.id` chosen by the simulator,
   unique among all clients' drawings. Right after subscribing, every drawing there
@@ -162,8 +155,8 @@ it needs to show the simulation:
   way; one beyond that isn't sent it, and asks for the state with
   `SIM_CTL_GET_STATE` instead.
 
-The simulator never waits for a subscriber. It sends the latest vehicles, obstacles,
-terrain and drawings when the subscriber's socket has room, so a slow subscriber skips changes
+The simulator never waits for a subscriber. It sends the latest objects and
+drawings when the subscriber's socket has room, so a slow subscriber skips changes
 but catches up as soon as it reads again.
 
 Any client can ask for the state of the vehicles with `SIM_CTL_GET_STATE` (header
@@ -171,7 +164,7 @@ only), which is always answered with `SIM_VIEW_STATE`, carrying the request's
 `header.id`: `sim_view_state` (48 bytes: `roster_version`, `time`,
 `real_time_factor`, `flags`, `count`), followed by `count`
 `sim_view_vehicle_state` (64 bytes each: `position[3]`, `attitude[4]`, `flags`).
-The vehicles are in the order of the `SIM_VIEW_VEHICLES` with the same
+The vehicles are in the order of the vehicles of the `SIM_VIEW_OBJECTS` with the same
 `roster_version`, which a subscriber always gets first. `flags` has
 `SIM_VIEW_PAUSED` for the simulation, and for each vehicle `SIM_VIEW_CONNECTED`
 while its flight controller is connected and `SIM_VIEW_WAITING` while it hasn't
@@ -190,6 +183,40 @@ about 160 KB, so receive it into a buffer that large. `multirotor-sim-ctl status
 prints it. The simulation is waiting rather than running when it isn't paused and a
 vehicle has no flight controller connected, or is waiting for its answer.
 
+## Objects and assets
+
+Viewers draw everything the same way: each **object** is an **asset**, a visual
+mesh, in the object's own frame, scaled, tinted and placed at its pose. A
+`sim_view_object` has the object's `name`; its `kind` (`SIM_OBJECT_VEHICLE`,
+`SIM_OBJECT_OBSTACLE` or `SIM_OBJECT_TERRAIN`); its `index`, its place among the
+vehicles or obstacles of snapshots and states; its `asset`; the `scale[3]` along
+its own axes and the `tint[3]` that multiplies the asset's colors; and the
+`position[3]` and `attitude[4]` it is at until a snapshot or state says otherwise,
+which for terrain is always.
+
+Assets are binary glTF 2.0 (`.glb`), named by the SHA-256 of their contents. The
+simulator stores them without reading them, and makes the ones it needs itself: a
+mesh for each vehicle without a visual of its own, made from its rotors; a white
+unit box and cylinder standing on the origin, which obstacles scale to their size
+and tint to their color; and the terrain's mesh. glTF's axes are +Y up, +Z forward
+and +X left, which viewers turn into the object's frame: x forward (north, for
+the world), y right (east), z down. A viewer reads the triangles of the default
+scene with their node transforms, colored by their vertex colors times their
+material's base color factor; it ignores textures.
+
+- **`SIM_CTL_GET_ASSET`**: `sim_ctl_get_asset` (48 bytes: `asset`) asks for an
+  asset. It is answered with `SIM_VIEW_ASSET`, carrying the request's `header.id`:
+  `sim_view_asset` (56 bytes: `asset`, `size`), with the asset's memfd attached
+  (`SCM_RIGHTS`), sealed, to map read-only; or with a `sim_ctl_reply` saying
+  `SIM_NOT_FOUND`. Nothing is copied, and an asset's size isn't limited by the
+  socket. Assets don't change, so a viewer can keep them as long as it likes.
+- **`SIM_CTL_SET_ASSET`**: a header with a memfd attached adds an asset, up to 64
+  MiB. The memfd must be sealed with at least `F_SEAL_WRITE`, `F_SEAL_SHRINK` and
+  `F_SEAL_GROW`, so that it can't change after the simulator has named it. The
+  reply's `message` is the asset's name, `sha256:` and 64 lowercase hexadecimal
+  digits, which a vehicle file sent with `SIM_CTL_SPAWN_VEHICLE` can name its
+  visual by. Assets stay as long as the simulator.
+
 ## Snapshots
 
 A subscriber reads the state of the simulation from **snapshots** in shared memory,
@@ -207,11 +234,11 @@ is sealed, so it can't be mapped writable or resized. It starts with a
 `time`, `real_time_factor`, `roster_version`, `obstacles_version`, `flags`,
 `vehicle_count`, `obstacle_count`), followed by `vehicle_count`
 `sim_snapshot_vehicle` (112 bytes each: `position[3]`, `attitude[4]`,
-`rotor_speeds[12]`, `flags`) in the order of the `SIM_VIEW_VEHICLES` with the same
+`rotor_speeds[12]`, `flags`) in the order of the vehicles of the `SIM_VIEW_OBJECTS` with the same
 `roster_version`, then `obstacle_count` `sim_snapshot_obstacle` (56 bytes each: the
 `position[3]` of the center of its base and its `attitude[4]`, where it is now,
 which for a pushable obstacle may not be where it was placed) in the order of the
-`SIM_VIEW_OBSTACLES` with the same version. `flags` are as in `SIM_VIEW_STATE`.
+`SIM_VIEW_OBJECTS` with the same `obstacles_version`. `flags` are as in `SIM_VIEW_STATE`.
 
 The **control region** is the subscriber's own, mapped read-write (`control_size`
 bytes): a `sim_snapshot_control` (8 bytes: `lease`, `request`). `latest`, `lease`

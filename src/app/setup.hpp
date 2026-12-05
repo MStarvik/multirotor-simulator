@@ -1,6 +1,7 @@
 #pragma once
 
 #include "files/scene_file.hpp"
+#include "ipc/asset_store.hpp"
 #include "ipc/socket_directory.hpp"
 #include "runtime/options.hpp"
 #include "runtime/sim_runner.hpp"
@@ -20,7 +21,8 @@ namespace sim::app {
 // and std::runtime_error for a scene that can't be read.
 [[nodiscard]] files::SceneFile read_scene(const runtime::Options& options);
 
-// Adds a scene's terrain, obstacles and vehicles to a runner that isn't running yet.
-void add_scene(files::SceneFile scene, runtime::SimRunner& runner);
+// Adds a scene's assets to `assets`, and its terrain, obstacles and vehicles to a
+// runner that isn't running yet.
+void add_scene(files::SceneFile scene, runtime::SimRunner& runner, ipc::AssetStore& assets);
 
 }  // namespace sim::app

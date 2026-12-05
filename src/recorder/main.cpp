@@ -8,9 +8,13 @@
 #include <print>
 #include <stdexcept>
 #include <stop_token>
+#include <map>
+#include <optional>
 #include <utility>
+#include <vector>
 
 #include "app/setup.hpp"
+#include "ipc/scene_objects.hpp"
 #include "ipc/socket_directory.hpp"
 #include "ipc/sim_server.hpp"
 #include "recorder/video_encoder.hpp"
@@ -40,10 +44,26 @@ int record(const runtime::Options& options) {
   files::SceneFile scene_file = app::read_scene(options);
   const ipc::SocketDirectory sockets{options.socket_directory};
   runtime::SimRunner runner = app::make_runner(options, sockets, runtime::AsFastAsPossible{});
-  const ipc::SimServer server{sockets.sim_socket(), runner};
+  ipc::AssetStore assets;
+  const ipc::SimServer server{sockets.sim_socket(), runner, assets};
   // After the simulator socket, so that a flight controller that is already
   // waiting finds it as soon as its SITL socket accepts it.
-  app::add_scene(std::move(scene_file), runner);
+  app::add_scene(std::move(scene_file), runner, assets);
+
+  // The recorder draws what a viewer would, with the assets from its own store.
+  ipc::ObjectMaker objects{assets};
+  std::map<assets::AssetId, std::vector<std::byte>> fetched;
+  const auto asset = [&](const assets::AssetId& id) -> const std::vector<std::byte>* {
+    auto found = fetched.find(id);
+    if (found == fetched.end()) {
+      std::optional<std::vector<std::byte>> contents = assets.read(id);
+      if (!contents) {
+        return nullptr;
+      }
+      found = fetched.emplace(id, std::move(*contents)).first;
+    }
+    return &found->second;
+  };
 
   scene::SceneView scene{
       {.mode = options.camera, .distance = options.camera_distance, .position = options.camera_position}};
@@ -59,7 +79,7 @@ int record(const runtime::Options& options) {
     runner.run(std::stop_token{}, static_cast<double>(frame) / options.frame_rate);
     scene.update_drawings(server.drawings());
     const runtime::Snapshot& snapshot = runner.latest();
-    if (scene.update_meshes(snapshot)) {
+    if (scene.update_meshes(objects.objects(snapshot), asset)) {
       renderer.set_meshes(scene.meshes());
     }
     const auto& vehicles = snapshot.roster->vehicles;

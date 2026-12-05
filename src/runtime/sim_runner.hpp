@@ -15,6 +15,7 @@
 #include <variant>
 #include <vector>
 
+#include "assets/sha256.hpp"
 #include "runtime/flight_controller.hpp"
 #include "runtime/triple_buffer.hpp"
 #include "sim/simulation.hpp"
@@ -29,11 +30,21 @@ inline constexpr std::size_t max_name_length = 32;
 inline constexpr std::size_t max_vehicles = 256;
 inline constexpr std::size_t max_obstacles = 1024;
 
+// How something looks: an asset (a visual mesh) in its own frame, scaled along its
+// axes, with its colors multiplied by a tint.
+struct Visual {
+  assets::AssetId asset{};
+  Vec3 scale{1.0, 1.0, 1.0};
+  std::array<float, 3> tint{1.0f, 1.0f, 1.0f};
+};
+
 // Everything needed to add a vehicle to the simulation.
 struct VehicleSpec {
   std::string name;  // Unique in the simulation; names the vehicle's SITL socket.
   MultirotorModel model;
   VehicleState initial_state;  // Also where a reset puts it.
+  // Without one, it is drawn as a mesh made from its rotors.
+  std::optional<Visual> visual{};
 };
 
 // The vehicles in the simulation. Replaced, never changed, when vehicles come or go,

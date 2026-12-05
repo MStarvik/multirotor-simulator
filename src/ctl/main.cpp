@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <array>
+#include <cerrno>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
@@ -7,6 +9,7 @@
 #include <exception>
 #include <filesystem>
 #include <format>
+#include <map>
 #include <numbers>
 #include <print>
 #include <span>
@@ -16,11 +19,15 @@
 #include <system_error>
 #include <vector>
 
+#include <fcntl.h>
 #include <poll.h>
+#include <sys/mman.h>
+#include <unistd.h>
 #include <sys/socket.h>
 
 #include <multirotor_sim/sim.h>
 
+#include "assets/sha256.hpp"
 #include "files/vehicle_file.hpp"
 #include "ipc/messages.hpp"
 #include "ipc/unix_socket.hpp"
@@ -51,7 +58,7 @@ Commands:
       --at N,E[,D]        where it starts, m (default: 0,0,0; D is down, so <= 0,
                           and a vehicle too low to fit is put on the ground)
       --yaw DEGREES       heading, clockwise from north (default: 0)
-      --file FILE         the vehicle file
+      --file FILE         the vehicle file; the mesh it names is uploaded too
       --rotors N, --arm-length M, --mass KG
                           the frame, as multirotor-sim-make-vehicle takes them
   remove NAME           remove a vehicle
@@ -113,8 +120,10 @@ sim_header header(std::uint32_t type) {
   return {.type = type, .version = SIM_PROTOCOL_VERSION, .id = 1, .reserved = 0};
 }
 
-// The spawn command's arguments after the name.
-std::vector<std::byte> make_spawn(std::string_view name, std::span<char* const> args) {
+// The spawn command's arguments after the name. The assets its vehicle file names,
+// which must be uploaded first, go in `assets`.
+std::vector<std::byte> make_spawn(std::string_view name, std::span<char* const> args,
+                                  std::map<sim::assets::AssetId, std::vector<std::byte>>& assets) {
   sim::ipc::SpawnRequest request{.name = std::string{name}, .position = {}, .yaw = 0.0, .vehicle = {}};
   char unused[SIM_NAME_SIZE];
   copy_name(name, unused);  // Checks the length.
@@ -152,7 +161,15 @@ std::vector<std::byte> make_spawn(std::string_view name, std::span<char* const> 
   if (!file.empty() && frame_given) {
     throw std::invalid_argument{"give either --file or the frame, not both"};
   }
-  request.vehicle = file.empty() ? sim::files::write_vehicle(sim::make_multirotor(frame)) : sim::files::read_file(file);
+  if (file.empty()) {
+    request.vehicle = sim::files::write_vehicle(sim::make_multirotor(frame));
+  } else {
+    // The simulator can't read this machine's files, so the vehicle goes as text
+    // naming its mesh by the asset it is uploaded as.
+    sim::files::Vehicle vehicle = sim::files::load_vehicle(file);
+    request.vehicle = sim::files::write_vehicle(vehicle.model, vehicle.visual);
+    assets = std::move(vehicle.assets);
+  }
   return sim::ipc::encode_spawn(1, request);
 }
 
@@ -202,8 +219,9 @@ sim_ctl_set_obstacle parse_obstacle(std::string_view name, std::span<char* const
   return request;
 }
 
-// The request for a command, as bytes to send.
-std::vector<std::byte> make_request(std::string_view command, std::span<char* const> args) {
+// The request for a command, as bytes to send, and the assets to upload before it.
+std::vector<std::byte> make_request(std::string_view command, std::span<char* const> args,
+                                    std::map<sim::assets::AssetId, std::vector<std::byte>>& assets) {
   const auto bytes = [](const auto& message) {
     const auto view = std::as_bytes(std::span{&message, 1});
     return std::vector<std::byte>(view.begin(), view.end());
@@ -237,7 +255,7 @@ std::vector<std::byte> make_request(std::string_view command, std::span<char* co
     return bytes(sim_ctl_set_speed{.header = header(SIM_CTL_SET_SPEED), .speed = parse_number("speed", argument(0))});
   }
   if (command == "spawn") {
-    return make_spawn(argument(0), args.subspan(1));
+    return make_spawn(argument(0), args.subspan(1), assets);
   }
   if (command == "remove") {
     no_more(1);
@@ -299,6 +317,38 @@ void print_scene(const sim::ipc::Scene& scene) {
   }
 }
 
+// The next message from the simulator, into `answer`. Throws if none comes in time.
+void receive_answer(const UniqueFd& fd, std::vector<std::byte>& answer) {
+  answer.resize(sim::ipc::max_message_size);
+  pollfd entry{.fd = fd.get(), .events = POLLIN, .revents = 0};
+  const ssize_t length =
+      ::poll(&entry, 1, reply_timeout_ms) == 1 ? ::recv(fd.get(), answer.data(), answer.size(), 0) : -1;
+  if (length < static_cast<ssize_t>(sizeof(sim_header))) {
+    throw std::runtime_error{"the simulator didn't answer"};
+  }
+  answer.resize(static_cast<std::size_t>(length));
+}
+
+// Adds an asset to the simulator, as a sealed memfd.
+void upload(const UniqueFd& fd, std::span<const std::byte> contents) {
+  const UniqueFd memfd{::memfd_create("asset", MFD_CLOEXEC | MFD_ALLOW_SEALING)};
+  if (!memfd || ::write(memfd.get(), contents.data(), contents.size()) != static_cast<ssize_t>(contents.size()) ||
+      ::fcntl(memfd.get(), F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW) != 0) {
+    throw std::system_error{errno, std::generic_category(), "could not make a memfd for an asset"};
+  }
+  const sim_header request = header(SIM_CTL_SET_ASSET);
+  const std::array fds{memfd.get()};
+  if (sim::ipc::send_with_fds(fd.get(), std::as_bytes(std::span{&request, 1}), fds) < 0) {
+    throw std::system_error{errno, std::generic_category(), "could not send an asset"};
+  }
+  std::vector<std::byte> answer;
+  receive_answer(fd, answer);
+  const auto reply = sim::ipc::read_as<sim_ctl_reply>(answer);
+  if (answer.size() != sizeof reply || reply.status != SIM_OK) {
+    throw std::runtime_error{std::format("the simulator refused an asset: {}", reply.message)};
+  }
+}
+
 int run(std::span<char* const> args) {
   const std::string_view program = args.front();
   std::filesystem::path socket_directory;
@@ -328,7 +378,8 @@ int run(std::span<char* const> args) {
     socket_directory = sim::runtime::default_socket_directory(instance);
   }
 
-  const std::vector<std::byte> request = make_request(args[i], args.subspan(i + 1));
+  std::map<sim::assets::AssetId, std::vector<std::byte>> assets;
+  const std::vector<std::byte> request = make_request(args[i], args.subspan(i + 1), assets);
   const std::filesystem::path socket = socket_directory / "sim.sock";
   UniqueFd fd;
   try {
@@ -336,17 +387,15 @@ int run(std::span<char* const> args) {
   } catch (const std::system_error&) {
     throw std::runtime_error{std::format("could not connect to {}; is the simulator running?", socket.native())};
   }
+  for (const auto& [id, contents] : assets) {
+    upload(fd, contents);
+  }
   if (::send(fd.get(), request.data(), request.size(), MSG_NOSIGNAL) != static_cast<ssize_t>(request.size())) {
     throw std::system_error{errno, std::generic_category(), "could not send the request"};
   }
 
-  pollfd entry{.fd = fd.get(), .events = POLLIN, .revents = 0};
-  std::vector<std::byte> answer(sim::ipc::max_message_size);
-  const ssize_t length = ::poll(&entry, 1, reply_timeout_ms) == 1 ? ::recv(fd.get(), answer.data(), answer.size(), 0) : -1;
-  if (length < static_cast<ssize_t>(sizeof(sim_header))) {
-    throw std::runtime_error{"the simulator didn't answer"};
-  }
-  answer.resize(static_cast<std::size_t>(length));
+  std::vector<std::byte> answer;
+  receive_answer(fd, answer);
   if (sim::ipc::read_as<sim_header>(answer).type == SIM_VIEW_SCENE) {
     print_scene(sim::ipc::decode_scene(answer));
     return EXIT_SUCCESS;

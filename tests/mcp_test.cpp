@@ -64,12 +64,13 @@ class TestSimulator {
                 },
                 sim::runtime::AsFastAsPossible{}} {
     runner_.add_vehicle({.name = "alpha", .model = sim::make_multirotor({}), .initial_state = {}});
-    server_ = std::make_unique<sim::ipc::SimServer>(directory / "sim.sock", runner_);
+    server_ = std::make_unique<sim::ipc::SimServer>(directory / "sim.sock", runner_, assets_);
     thread_ = std::jthread{[this](std::stop_token stop) { runner_.run(stop); }};
   }
 
  private:
   sim::runtime::SimRunner runner_;
+  sim::ipc::AssetStore assets_;
   std::unique_ptr<sim::ipc::SimServer> server_;
   std::jthread thread_;  // Last, so it stops first.
 };

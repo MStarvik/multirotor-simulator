@@ -49,15 +49,20 @@ sim_ctl_reply make_reply(std::uint32_t request_id, runtime::Status status, std::
 }
 
 // Throws std::invalid_argument for an invalid request.
-runtime::VehicleSpec spawn_spec(std::span<const std::byte> message) {
+runtime::VehicleSpec spawn_spec(std::span<const std::byte> message, const AssetStore& assets) {
   const SpawnRequest request = decode_spawn(message);
   if (!is_finite(request.position) || !std::isfinite(request.yaw) || request.position.z > 0.0) {
     throw std::invalid_argument{"the position and yaw must be finite, and the position not below the ground"};
   }
+  files::Vehicle vehicle = files::parse_vehicle(request.vehicle);
+  if (vehicle.visual && !assets.find(vehicle.visual->asset)) {
+    throw std::invalid_argument{"the vehicle's visual names an asset that hasn't been added"};
+  }
   return {
       .name = request.name,
-      .model = files::parse_vehicle(request.vehicle),
+      .model = std::move(vehicle.model),
       .initial_state = {.position = request.position, .attitude = from_rotation_vector({0.0, 0.0, request.yaw})},
+      .visual = vehicle.visual,
   };
 }
 
@@ -102,9 +107,11 @@ class SimServer::ReplyQueue {
   std::vector<Reply> replies_;  // Guarded by mutex_.
 };
 
-SimServer::SimServer(std::filesystem::path socket_path, runtime::SimRunner& runner)
+SimServer::SimServer(std::filesystem::path socket_path, runtime::SimRunner& runner, AssetStore& assets)
     : listener_{std::move(socket_path)},
       runner_{runner},
+      assets_{assets},
+      objects_{assets},
       snapshots_{runner.add_snapshot_reader()},
       snapshot_pool_{std::make_shared<SnapshotPool>()},
       replies_{std::make_shared<ReplyQueue>()},
@@ -167,8 +174,9 @@ void SimServer::serve(const std::stop_token& stop) {
 
 void SimServer::receive(Client& client, std::span<std::byte> buffer) {
   // Drain everything this client has sent.
+  std::vector<UniqueFd> fds;
   while (client.fd) {
-    const ssize_t length = ::recv(client.fd.get(), buffer.data(), buffer.size(), MSG_DONTWAIT | MSG_TRUNC);
+    const ssize_t length = receive_with_fds(client.fd.get(), buffer, fds);
     if (length < 0 && (errno == EAGAIN || errno == EINTR)) {
       return;
     }
@@ -180,11 +188,11 @@ void SimServer::receive(Client& client, std::span<std::byte> buffer) {
       std::println(stderr, "sim.sock: dropped a {} byte message, larger than the maximum", length);
       continue;
     }
-    handle_message(client, buffer.first(static_cast<std::size_t>(length)));
+    handle_message(client, buffer.first(static_cast<std::size_t>(length)), fds);
   }
 }
 
-void SimServer::handle_message(Client& client, std::span<const std::byte> message) {
+void SimServer::handle_message(Client& client, std::span<const std::byte> message, std::vector<UniqueFd>& fds) {
   if (message.size() < sizeof(sim_header)) {
     std::println(stderr, "sim.sock: dropped a message too short for a header");
     return;
@@ -195,7 +203,7 @@ void SimServer::handle_message(Client& client, std::span<const std::byte> messag
     return;
   }
   if (header.type >= SIM_CTL_PAUSE) {
-    handle_request(client, header.type, message);
+    handle_request(client, header.type, message, fds);
   } else {
     handle_drawing(client, message);
   }
@@ -225,7 +233,8 @@ void SimServer::handle_drawing(const Client& client, std::span<const std::byte> 
   }
 }
 
-void SimServer::handle_request(Client& client, std::uint32_t type, std::span<const std::byte> message) {
+void SimServer::handle_request(Client& client, std::uint32_t type, std::span<const std::byte> message,
+                               std::vector<UniqueFd>& fds) {
   const auto header = read_as<sim_header>(message);
   const auto reject = [&](std::string_view why) { answer(client, header.id, runtime::Status::invalid, why); };
   const auto expect_size = [&](std::size_t size) {
@@ -271,7 +280,7 @@ void SimServer::handle_request(Client& client, std::uint32_t type, std::span<con
       break;
     case SIM_CTL_SPAWN_VEHICLE:
       try {
-        submit(client, header.id, runtime::SpawnVehicle{spawn_spec(message)});
+        submit(client, header.id, runtime::SpawnVehicle{spawn_spec(message, assets_)});
       } catch (const std::invalid_argument& error) {
         reject(error.what());
       }
@@ -309,9 +318,7 @@ void SimServer::handle_request(Client& client, std::uint32_t type, std::span<con
           }
         }
         client.subscribed = true;
-        client.roster_sent = false;
-        client.obstacles_sent = false;
-        client.terrain_sent = false;
+        client.sent_objects.reset();
         {
           const std::lock_guard lock{mutex_};
           for (const auto& [id, drawing] : scene_.drawings) {
@@ -337,6 +344,33 @@ void SimServer::handle_request(Client& client, std::uint32_t type, std::span<con
         // Dropped if there's no room, which only happens to a subscriber that
         // doesn't keep up.
         [[maybe_unused]] const bool sent = send_to(client, encode_scene(header.id, snapshots_.latest()));
+      }
+      break;
+    case SIM_CTL_SET_ASSET:
+      if (expect_size(sizeof(sim_header))) {
+        if (fds.size() != 1) {
+          reject("an asset comes as one memfd, attached to the message");
+          break;
+        }
+        try {
+          answer(client, header.id, runtime::Status::ok, assets::to_string(assets_.add(std::move(fds.front()))));
+        } catch (const std::invalid_argument& error) {
+          reject(error.what());
+        } catch (const std::system_error& error) {
+          answer(client, header.id, runtime::Status::failed, error.what());
+        }
+      }
+      break;
+    case SIM_CTL_GET_ASSET:
+      if (expect_size(sizeof(sim_ctl_get_asset))) {
+        assets::AssetId id{};
+        std::memcpy(id.data(), read_as<sim_ctl_get_asset>(message).asset, id.size());
+        if (!assets_.find(id)) {
+          answer(client, header.id, runtime::Status::not_found, "there is no such asset");
+          break;
+        }
+        client.pending_assets.emplace_back(header.id, id);
+        send_assets(client);
       }
       break;
     default:
@@ -374,7 +408,28 @@ void SimServer::send_replies() {
   }
 }
 
+void SimServer::send_assets(Client& client) {
+  while (!client.pending_assets.empty() && !client.blocked && client.fd) {
+    const auto& [request_id, id] = client.pending_assets.front();
+    if (const std::optional<AssetStore::Stored> stored = assets_.find(id)) {
+      sim_view_asset message{.header = make_header(SIM_VIEW_ASSET, request_id), .asset = {}, .size = stored->size};
+      std::memcpy(message.asset, id.data(), id.size());
+      const std::array fds{stored->fd};
+      if (send_with_fds(client.fd.get(), std::as_bytes(std::span{&message, 1}), fds) < 0) {
+        if (errno == EAGAIN) {
+          client.blocked = true;
+        } else {
+          disconnect(client);
+        }
+        return;
+      }
+    }
+    client.pending_assets.erase(client.pending_assets.begin());
+  }
+}
+
 void SimServer::update(Client& client, const runtime::Snapshot& snapshot) {
+  send_assets(client);
   if (!client.subscribed || client.blocked || !client.fd) {
     return;
   }
@@ -395,27 +450,12 @@ void SimServer::update(Client& client, const runtime::Snapshot& snapshot) {
     }
     client.snapshot_control.reset();
   }
-  const runtime::Roster& roster = *snapshot.roster;
-  if (!client.roster_sent || client.sent_roster_version != roster.version) {
-    if (!send_to(client, encode_vehicles(roster))) {
+  const std::shared_ptr<const SceneObjects> objects = objects_.objects(snapshot);
+  if (client.sent_objects != objects) {
+    if (!send_to(client, encode_objects(*objects))) {
       return;
     }
-    client.roster_sent = true;
-    client.sent_roster_version = roster.version;
-  }
-  const runtime::Obstacles& obstacles = *snapshot.obstacles;
-  if (!client.obstacles_sent || client.sent_obstacles_version != obstacles.version) {
-    if (!send_to(client, encode_obstacles(obstacles))) {
-      return;
-    }
-    client.obstacles_sent = true;
-    client.sent_obstacles_version = obstacles.version;
-  }
-  if (!client.terrain_sent && snapshot.terrain) {
-    if (!send_to(client, encode_terrain(*snapshot.terrain))) {
-      return;
-    }
-    client.terrain_sent = true;
+    client.sent_objects = objects;
   }
 
   // Whatever each changed drawing is now, which may be gone.

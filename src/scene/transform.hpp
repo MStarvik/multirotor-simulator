@@ -14,6 +14,9 @@ using render::Mat4;
 
 [[nodiscard]] Mat4 translation(const Vec3& offset);
 
+// Scales along x, y and z.
+[[nodiscard]] Mat4 scaling(const Vec3& scale);
+
 // Rotation followed by translation, e.g. body to world.
 [[nodiscard]] Mat4 rigid_transform(const Vec3& position, const Quat& attitude);
 

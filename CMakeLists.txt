@@ -71,6 +71,14 @@ FetchContent_Declare(pugixml
   EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(pugixml)
 
+# cgltf reads visual meshes (.glb). A single header; nothing to build.
+FetchContent_Declare(cgltf
+  URL https://github.com/jkuhlmann/cgltf/archive/refs/tags/v1.15.tar.gz
+  URL_HASH SHA256=84e352092e5cd6aab7f66de62ddb66beb5e6f18d412ca9d12950d7a55bfef25a
+  SOURCE_SUBDIR no-build
+  EXCLUDE_FROM_ALL)
+FetchContent_MakeAvailable(cgltf)
+
 # -----------------------------------------------------------------------------
 # Shared build options
 # -----------------------------------------------------------------------------
@@ -108,7 +116,21 @@ add_library(sim_runtime STATIC
   src/runtime/options.cpp
   src/runtime/sim_runner.cpp)
 target_link_libraries(sim_runtime
-  PUBLIC sim_core Threads::Threads
+  PUBLIC sim_assets sim_core Threads::Threads
+  PRIVATE sim_build_options)
+
+# -----------------------------------------------------------------------------
+# Assets: visual meshes, named by their SHA-256, and the built-in ones
+# -----------------------------------------------------------------------------
+
+add_library(sim_assets STATIC
+  src/assets/geometry.cpp
+  src/assets/glb.cpp
+  src/assets/sha256.cpp
+  src/assets/shapes.cpp)
+target_include_directories(sim_assets SYSTEM PRIVATE ${cgltf_SOURCE_DIR})
+target_link_libraries(sim_assets
+  PUBLIC sim_core
   PRIVATE sim_build_options)
 
 # -----------------------------------------------------------------------------
@@ -146,7 +168,9 @@ add_library(sim_protocol INTERFACE)
 target_include_directories(sim_protocol INTERFACE protocol)
 
 add_library(sim_ipc STATIC
+  src/ipc/asset_store.cpp
   src/ipc/messages.cpp
+  src/ipc/scene_objects.cpp
   src/ipc/sim_client.cpp
   src/ipc/sitl_controller.cpp
   src/ipc/snapshot_pool.cpp
@@ -154,7 +178,7 @@ add_library(sim_ipc STATIC
   src/ipc/unix_socket.cpp
   src/ipc/sim_server.cpp)
 target_link_libraries(sim_ipc
-  PUBLIC sim_runtime sim_protocol
+  PUBLIC sim_assets sim_runtime sim_protocol
   PRIVATE sim_build_options sim_files)
 
 # -----------------------------------------------------------------------------
@@ -224,6 +248,9 @@ add_test(NAME sensors COMMAND sensor-test)
 add_executable(physics-test tests/physics_test.cpp)
 target_link_libraries(physics-test PRIVATE sim_build_options sim_core)
 add_test(NAME physics COMMAND physics-test)
+add_executable(assets-test tests/assets_test.cpp)
+target_link_libraries(assets-test PRIVATE sim_build_options sim_assets)
+add_test(NAME assets COMMAND assets-test)
 add_executable(files-test tests/files_test.cpp)
 target_link_libraries(files-test PRIVATE sim_build_options sim_files)
 add_test(NAME files COMMAND files-test ${CMAKE_CURRENT_BINARY_DIR}/files-test-data)
@@ -255,13 +282,15 @@ add_demo_test(demo-three-vehicles three scenes/three-vehicles.xml --vehicle dron
 add_demo_test(demo-rate-mode rate scenes/demo.xml --mode rate)
 add_demo_test(demo-obstacles obstacles scenes/obstacles.xml)
 add_demo_test(demo-terrain terrain scenes/terrain.xml)
-# The example vehicle files are what the generator writes.
+# The example vehicle files, and their meshes, are what the generator writes.
 add_test(NAME vehicle-files
-  COMMAND sh -c [[generate=$1 vehicles=$2
-                  "$generate" | cmp -s - "$vehicles/quadrotor.xml" &&
-                  "$generate" --rotors 6 | cmp -s - "$vehicles/hexarotor.xml" &&
-                  "$generate" --rotors 8 --mass 2.5 | cmp -s - "$vehicles/octorotor.xml"]]
-    sh $<TARGET_FILE:multirotor-sim-make-vehicle> ${CMAKE_CURRENT_SOURCE_DIR}/vehicles)
+  COMMAND sh -c [[generate=$1 vehicles=$2 out=$3; mkdir -p "$out" &&
+                  same() { cmp -s "$out/$1.xml" "$vehicles/$1.xml" && cmp -s "$out/$1.glb" "$vehicles/$1.glb"; } &&
+                  "$generate" --output "$out/quadrotor.xml" && same quadrotor &&
+                  "$generate" --rotors 6 --output "$out/hexarotor.xml" && same hexarotor &&
+                  "$generate" --rotors 8 --mass 2.5 --output "$out/octorotor.xml" && same octorotor]]
+    sh $<TARGET_FILE:multirotor-sim-make-vehicle> ${CMAKE_CURRENT_SOURCE_DIR}/vehicles
+    ${CMAKE_CURRENT_BINARY_DIR}/vehicle-files)
 # Lockstep over the SITL socket: the example client flies a circle and fails if it
 # tracks it poorly. The simulator runs in the background and ends the run.
 add_test(NAME sitl-lockstep
@@ -383,7 +412,7 @@ add_library(sim_scene STATIC
   src/scene/scene_view.cpp
   src/scene/transform.cpp)
 target_link_libraries(sim_scene
-  PUBLIC sim_ipc sim_runtime
+  PUBLIC sim_assets sim_ipc sim_runtime
   PRIVATE sim_build_options)
 
 # -----------------------------------------------------------------------------

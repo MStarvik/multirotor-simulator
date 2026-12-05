@@ -36,6 +36,13 @@ Mat4 multiply(const Mat4& a, const Mat4& b) {
 
 Mat4 translation(const Vec3& offset) { return rigid_transform(offset, Quat{}); }
 
+Mat4 scaling(const Vec3& scale) {
+  return from_rows(scale.x, 0.0, 0.0, 0.0,  //
+                   0.0, scale.y, 0.0, 0.0,  //
+                   0.0, 0.0, scale.z, 0.0,  //
+                   0.0, 0.0, 0.0, 1.0);
+}
+
 Mat4 rigid_transform(const Vec3& position, const Quat& attitude) {
   // The columns of the rotation matrix are the rotated basis vectors.
   const Vec3 x = rotate(attitude, {1.0, 0.0, 0.0});

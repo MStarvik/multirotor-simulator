@@ -11,7 +11,6 @@ namespace {
 static_assert(runtime::max_vehicles == SIM_MAX_VEHICLES);
 static_assert(max_rotors == SIM_MAX_ROTORS);
 static_assert(runtime::max_obstacles == SIM_MAX_OBSTACLES);
-static_assert(max_terrain_samples == SIM_MAX_TERRAIN_SAMPLES);
 
 Float3 to_float3(const float (&v)[3]) { return {v[0], v[1], v[2]}; }
 
@@ -147,57 +146,6 @@ SpawnRequest decode_spawn(std::span<const std::byte> message) {
   };
 }
 
-std::vector<std::byte> encode_vehicles(const runtime::Roster& roster) {
-  const std::size_t count = std::min<std::size_t>(roster.vehicles.size(), SIM_MAX_VEHICLES);
-  const sim_view_vehicles header{
-      .header = make_header(SIM_VIEW_VEHICLES),
-      .roster_version = roster.version,
-      .count = static_cast<std::uint32_t>(count),
-      .reserved = 0,
-  };
-  std::vector<std::byte> bytes = to_bytes(header);
-  for (std::size_t i = 0; i < count; ++i) {
-    const runtime::VehicleSpec& spec = roster.vehicles[i];
-    sim_view_vehicle vehicle{};
-    write_name(spec.name, vehicle.name);
-    vehicle.rotor_count = static_cast<std::uint32_t>(std::min<std::size_t>(spec.model.rotors.size(), SIM_MAX_ROTORS));
-    vehicle.propeller_radius = spec.model.propulsion.propeller_radius;
-    for (std::size_t r = 0; r < vehicle.rotor_count; ++r) {
-      copy(spec.model.rotors[r].position, vehicle.rotors[r].position);
-      vehicle.rotors[r].spin = spec.model.rotors[r].spin;
-    }
-    const auto vehicle_bytes = to_bytes(vehicle);
-    bytes.insert(bytes.end(), vehicle_bytes.begin(), vehicle_bytes.end());
-  }
-  return bytes;
-}
-
-std::shared_ptr<const runtime::Roster> decode_vehicles(std::span<const std::byte> message) {
-  expect(message.size() >= sizeof(sim_view_vehicles), "a vehicle list too short for its header");
-  const auto header = read_as<sim_view_vehicles>(message);
-  expect(header.count <= SIM_MAX_VEHICLES, "a vehicle list with too many vehicles");
-  const auto vehicles = trailing<sim_view_vehicles, sim_view_vehicle>(
-      message, header.count, "a vehicle list whose size doesn't match its count");
-
-  auto roster = std::make_shared<runtime::Roster>();
-  roster->version = header.roster_version;
-  for (std::size_t i = 0; i < header.count; ++i) {
-    const auto vehicle = read_as<sim_view_vehicle>(vehicles.subspan(i * sizeof(sim_view_vehicle)));
-    expect(vehicle.rotor_count <= SIM_MAX_ROTORS, "a vehicle with too many rotors");
-    runtime::VehicleSpec spec{
-        .name = read_name(vehicle.name),
-        .model = {},
-        .initial_state = {},
-    };
-    spec.model.propulsion.propeller_radius = vehicle.propeller_radius;
-    for (std::size_t r = 0; r < vehicle.rotor_count; ++r) {
-      spec.model.rotors.push_back({.position = to_vec3(vehicle.rotors[r].position), .spin = vehicle.rotors[r].spin});
-    }
-    roster->vehicles.push_back(std::move(spec));
-  }
-  return roster;
-}
-
 sim_obstacle encode_obstacle(const runtime::Obstacle& obstacle) {
   sim_obstacle wire{};
   write_name(obstacle.name, wire.name);
@@ -223,80 +171,60 @@ runtime::Obstacle decode_obstacle(const sim_obstacle& obstacle) {
   };
 }
 
-std::vector<std::byte> encode_obstacles(const runtime::Obstacles& obstacles) {
-  const std::size_t count = std::min<std::size_t>(obstacles.obstacles.size(), SIM_MAX_OBSTACLES);
-  const sim_view_obstacles header{
-      .header = make_header(SIM_VIEW_OBSTACLES),
-      .version = obstacles.version,
+std::vector<std::byte> encode_objects(const SceneObjects& objects) {
+  const std::size_t count = std::min<std::size_t>(objects.objects.size(), SIM_MAX_VEHICLES + SIM_MAX_OBSTACLES + 1);
+  std::vector<std::byte> bytes = to_bytes(sim_view_objects{
+      .header = make_header(SIM_VIEW_OBJECTS),
+      .roster_version = objects.roster_version,
+      .obstacles_version = objects.obstacles_version,
       .count = static_cast<std::uint32_t>(count),
       .reserved = 0,
-  };
-  std::vector<std::byte> bytes = to_bytes(header);
+  });
   for (std::size_t i = 0; i < count; ++i) {
-    const auto obstacle_bytes = to_bytes(encode_obstacle(obstacles.obstacles[i]));
-    bytes.insert(bytes.end(), obstacle_bytes.begin(), obstacle_bytes.end());
+    const SceneObject& object = objects.objects[i];
+    sim_view_object wire{};
+    write_name(object.name, wire.name);
+    wire.kind = object.kind == ObjectKind::vehicle    ? SIM_OBJECT_VEHICLE
+                : object.kind == ObjectKind::obstacle ? SIM_OBJECT_OBSTACLE
+                                                      : SIM_OBJECT_TERRAIN;
+    wire.index = static_cast<std::uint32_t>(object.index);
+    std::memcpy(wire.asset, object.visual.asset.data(), object.visual.asset.size());
+    copy(object.visual.scale, wire.scale);
+    copy(object.visual.tint, wire.tint);
+    copy(object.pose.position, wire.position);
+    copy(object.pose.attitude, wire.attitude);
+    const auto object_bytes = to_bytes(wire);
+    bytes.insert(bytes.end(), object_bytes.begin(), object_bytes.end());
   }
   return bytes;
 }
 
-std::shared_ptr<const runtime::Obstacles> decode_obstacles(std::span<const std::byte> message) {
-  expect(message.size() >= sizeof(sim_view_obstacles), "an obstacle list too short for its header");
-  const auto header = read_as<sim_view_obstacles>(message);
-  expect(header.count <= SIM_MAX_OBSTACLES, "an obstacle list with too many obstacles");
-  const auto obstacles = trailing<sim_view_obstacles, sim_obstacle>(
-      message, header.count, "an obstacle list whose size doesn't match its count");
-  auto decoded = std::make_shared<runtime::Obstacles>();
-  decoded->version = header.version;
+std::shared_ptr<const SceneObjects> decode_objects(std::span<const std::byte> message) {
+  expect(message.size() >= sizeof(sim_view_objects), "an object list too short for its header");
+  const auto header = read_as<sim_view_objects>(message);
+  expect(header.count <= SIM_MAX_VEHICLES + SIM_MAX_OBSTACLES + 1, "an object list with too many objects");
+  const auto wires = trailing<sim_view_objects, sim_view_object>(message, header.count,
+                                                                 "an object list whose size doesn't match its count");
+  auto objects = std::make_shared<SceneObjects>();
+  objects->roster_version = header.roster_version;
+  objects->obstacles_version = header.obstacles_version;
   for (std::size_t i = 0; i < header.count; ++i) {
-    decoded->obstacles.push_back(decode_obstacle(read_as<sim_obstacle>(obstacles.subspan(i * sizeof(sim_obstacle)))));
+    const auto wire = read_as<sim_view_object>(wires.subspan(i * sizeof(sim_view_object)));
+    expect(wire.kind <= SIM_OBJECT_TERRAIN, "an object of an unknown kind");
+    SceneObject object{
+        .name = read_name(wire.name),
+        .kind = wire.kind == SIM_OBJECT_VEHICLE    ? ObjectKind::vehicle
+                : wire.kind == SIM_OBJECT_OBSTACLE ? ObjectKind::obstacle
+                                                   : ObjectKind::terrain,
+        .index = wire.index,
+        .visual = {.asset = {}, .scale = to_vec3(wire.scale), .tint = {wire.tint[0], wire.tint[1], wire.tint[2]}},
+        .pose = {.position = to_vec3(wire.position),
+                 .attitude = {wire.attitude[0], wire.attitude[1], wire.attitude[2], wire.attitude[3]}},
+    };
+    std::memcpy(object.visual.asset.data(), wire.asset, object.visual.asset.size());
+    objects->objects.push_back(std::move(object));
   }
-  return decoded;
-}
-
-std::vector<std::byte> encode_terrain(const runtime::Terrain& terrain) {
-  const TerrainGeometry& geometry = terrain.geometry;
-  sim_view_terrain header{
-      .header = make_header(SIM_VIEW_TERRAIN),
-      .rows = static_cast<std::uint32_t>(geometry.rows),
-      .columns = static_cast<std::uint32_t>(geometry.columns),
-      .size = {geometry.length, geometry.width},
-      .center = {geometry.north, geometry.east},
-      .color = {},
-      .reserved = 0.0f,
-  };
-  copy(terrain.color, header.color);
-  std::vector<std::byte> bytes = to_bytes(header);
-  const std::size_t offset = bytes.size();
-  bytes.resize(offset + geometry.heights.size() * sizeof(float));
-  for (std::size_t i = 0; i < geometry.heights.size(); ++i) {
-    const auto height = static_cast<float>(geometry.heights[i]);
-    std::memcpy(bytes.data() + offset + i * sizeof height, &height, sizeof height);
-  }
-  return bytes;
-}
-
-std::shared_ptr<const runtime::Terrain> decode_terrain(std::span<const std::byte> message) {
-  expect(message.size() >= sizeof(sim_view_terrain), "a terrain too short for its header");
-  const auto header = read_as<sim_view_terrain>(message);
-  expect(header.rows >= 2 && header.rows <= SIM_MAX_TERRAIN_SAMPLES && header.columns >= 2 &&
-             header.columns <= SIM_MAX_TERRAIN_SAMPLES,
-         "a terrain with too few or too many rows or columns");
-  const std::size_t count = std::size_t{header.rows} * header.columns;
-  const auto heights = trailing<sim_view_terrain, float>(message, count, "a terrain whose size doesn't match its grid");
-  auto decoded = std::make_shared<runtime::Terrain>();
-  TerrainGeometry& geometry = decoded->geometry;
-  geometry.rows = header.rows;
-  geometry.columns = header.columns;
-  geometry.length = header.size[0];
-  geometry.width = header.size[1];
-  geometry.north = header.center[0];
-  geometry.east = header.center[1];
-  geometry.heights.reserve(count);
-  for (std::size_t i = 0; i < count; ++i) {
-    geometry.heights.push_back(read_as<float>(heights.subspan(i * sizeof(float))));
-  }
-  decoded->color = to_float3(header.color);
-  return decoded;
+  return objects;
 }
 
 std::vector<std::byte> encode_state(std::uint32_t request_id, const runtime::Snapshot& snapshot) {

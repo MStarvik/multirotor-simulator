@@ -9,10 +9,12 @@
 #include <fstream>
 #include <print>
 #include <source_location>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 
+#include "assets/sha256.hpp"
 #include "files/scene_file.hpp"
 #include "files/vehicle_file.hpp"
 #include "sim/multirotor.hpp"
@@ -56,7 +58,7 @@ void test_round_trip() {
   frame.rotor_count = 6;
   frame.arm_length = 0.3;
   const sim::MultirotorModel model = sim::make_multirotor(frame);
-  const sim::MultirotorModel read = sim::files::parse_vehicle(sim::files::write_vehicle(model));
+  const sim::MultirotorModel read = sim::files::parse_vehicle(sim::files::write_vehicle(model)).model;
   check(read.body.mass == model.body.mass && read.body.inertia.z == model.body.inertia.z &&
             read.body.angular_drag == model.body.angular_drag,
         "the body reads back");
@@ -198,6 +200,43 @@ std::string heights_error(std::string_view text) {
   });
 }
 
+// A vehicle's visual names a .glb next to its file, or an asset by name.
+void test_visuals(const std::filesystem::path& directory) {
+  std::filesystem::create_directories(directory);
+  const std::string mesh = "pretend this is a mesh";
+  std::ofstream{directory / "body.glb"} << mesh;
+  std::ofstream{directory / "with-mesh.xml"}
+      << vehicle(minimal_vehicle_body + R"(<visual asset="body.glb" scale="2 2 1" tint="1 0.5 0.5"/>)");
+  std::ofstream{directory / "missing-mesh.xml"} << vehicle(minimal_vehicle_body + R"(<visual asset="none.glb"/>)");
+  const sim::files::Vehicle loaded = sim::files::load_vehicle(directory / "with-mesh.xml");
+  const sim::assets::AssetId id = sim::assets::sha256(std::as_bytes(std::span{mesh}));
+  check(loaded.visual && loaded.visual->asset == id && loaded.visual->scale.x == 2.0 && loaded.visual->tint[1] == 0.5f,
+        "a visual names a .glb next to the vehicle file");
+  check(loaded.assets.size() == 1 && loaded.assets.contains(id), "the .glb's contents come with it, to add as an asset");
+  bool unreadable = false;
+  try {
+    (void)sim::files::load_vehicle(directory / "missing-mesh.xml");
+  } catch (const std::runtime_error&) {
+    unreadable = true;
+  }
+  check(unreadable, "a .glb that isn't there is an error");
+  for (const char* name : {"body.glb", "with-mesh.xml", "missing-mesh.xml"}) {
+    std::filesystem::remove(directory / name);
+  }
+
+  // Text, as sent to the simulator, names assets.
+  const std::string by_name = vehicle(minimal_vehicle_body + "<visual asset=\"" + sim::assets::to_string(id) + "\"/>");
+  const sim::files::Vehicle parsed = sim::files::parse_vehicle(by_name);
+  check(parsed.visual && parsed.visual->asset == id && parsed.assets.empty(), "a visual names an asset");
+  check(vehicle_error(vehicle(minimal_vehicle_body + R"(<visual asset="body.glb"/>)")).contains("asset's name"),
+        "text can't name a file");
+  check(vehicle_error(vehicle(minimal_vehicle_body + R"(<visual asset="body.glb" scale="0 1 1"/>)"))
+            .contains("scale must be positive"),
+        "a visual's scale is positive");
+  const std::string written = sim::files::write_vehicle(parsed.model, parsed.visual);
+  check(sim::files::parse_vehicle(written).visual->asset == id, "a visual is written");
+}
+
 void test_heights() {
   check(heights_error("0 0\n0 0").empty(), "a two by two grid is valid");
   check(heights_error("0 0 0\n0 0").contains("line 2: a row of 2 heights, after rows of 3"),
@@ -225,6 +264,7 @@ int main(int argc, char** argv) {
   test_round_trip();
   test_vehicle_errors();
   test_scene(argv[1]);
+  test_visuals(argv[1]);
   test_heights();
   if (failures == 0) {
     std::println("All file checks passed");

@@ -3,7 +3,9 @@
 // Scene files: the vehicles, obstacles and terrain a simulation starts with, in
 // XML. See docs/files.md.
 
+#include <cstddef>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <string_view>
 #include <vector>
@@ -16,6 +18,9 @@ struct SceneFile {
   std::vector<runtime::VehicleSpec> vehicles;
   std::vector<runtime::Obstacle> obstacles;
   std::optional<runtime::Terrain> terrain;
+  // The contents of the .glb files its vehicles name, by their asset names, to add
+  // as assets.
+  std::map<assets::AssetId, std::vector<std::byte>> assets;
 };
 
 // Throws std::invalid_argument, saying where and what is wrong, for a file that
