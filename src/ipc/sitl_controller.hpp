@@ -1,9 +1,11 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <vector>
 #include <string_view>
 
 #include <multirotor_sim/sitl.h>
@@ -37,7 +39,8 @@ class SitlController final : public runtime::FlightController {
   void disconnect(std::string_view reason);
 
   std::string vehicle_name_;
-  sim_sitl_hello hello_{};
+  std::vector<std::byte> hello_;  // With the sensors after it.
+  std::vector<std::byte> message_;  // Reused for each step's sensors message.
   std::size_t rotor_count_;
   std::uint64_t step_ns_;
   ListeningSocket listener_;

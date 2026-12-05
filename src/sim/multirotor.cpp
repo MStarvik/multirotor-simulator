@@ -1,9 +1,12 @@
 #include "sim/multirotor.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <format>
 #include <numbers>
 #include <stdexcept>
+#include <string_view>
+#include <variant>
 
 namespace sim {
 namespace {
@@ -17,7 +20,23 @@ void require(bool condition, const char* what) {
   }
 }
 
+// As vehicle names, since the SITL protocol sends it in the same space.
+bool valid_sensor_name(std::string_view name) {
+  return !name.empty() && name.size() <= 32 && name.front() != '.' &&
+         std::ranges::all_of(name, [](char c) {
+           return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' ||
+                  c == '_' || c == '.';
+         });
+}
+
 }  // namespace
+
+std::vector<SensorSpec> default_sensors() {
+  return {
+      {.name = "imu", .settings = ImuParams{}},
+      {.name = "barometer", .rate = 50.0, .settings = BarometerParams{}},
+  };
+}
 
 void validate(const MultirotorModel& model) {
   const BodyParams& body = model.body;
@@ -48,14 +67,29 @@ void validate(const MultirotorModel& model) {
             "a collision shape needs a finite position and rotation, and a positive size");
   }
 
-  const ImuParams& imu = model.sensors.imu;
-  const BarometerParams& barometer = model.sensors.barometer;
-  require(non_negative(imu.accel_noise_density) && non_negative(imu.accel_bias_random_walk) &&
-              non_negative(imu.gyro_noise_density) && non_negative(imu.gyro_bias_random_walk) &&
-              non_negative(barometer.noise_stddev) && non_negative(barometer.drift_random_walk),
-          "sensor noise can't be negative");
-  require(positive(barometer.rate) && std::isfinite(barometer.ground_altitude),
-          "the barometer needs a positive rate and a finite ground altitude");
+  if (model.sensors.size() > max_sensors) {
+    throw std::invalid_argument{std::format("a vehicle has at most {} sensors", max_sensors)};
+  }
+  for (std::size_t i = 0; i < model.sensors.size(); ++i) {
+    const SensorSpec& sensor = model.sensors[i];
+    require(valid_sensor_name(sensor.name), "a sensor needs a name of up to 32 letters, digits, '-', '_' and '.'");
+    for (std::size_t j = 0; j < i; ++j) {
+      if (model.sensors[j].name == sensor.name) {
+        throw std::invalid_argument{std::format("there are two sensors named '{}'", sensor.name)};
+      }
+    }
+    require(non_negative(sensor.rate) && non_negative(sensor.latency), "a sensor's rate and latency can't be negative");
+    require(is_finite(sensor.position) && is_finite(sensor.attitude), "a sensor's mounting must be finite");
+    if (const auto* imu = std::get_if<ImuParams>(&sensor.settings)) {
+      require(non_negative(imu->accel_noise_density) && non_negative(imu->accel_bias_random_walk) &&
+                  non_negative(imu->gyro_noise_density) && non_negative(imu->gyro_bias_random_walk),
+              "sensor noise can't be negative");
+    } else if (const auto* barometer = std::get_if<BarometerParams>(&sensor.settings)) {
+      require(non_negative(barometer->noise_stddev) && non_negative(barometer->drift_random_walk) &&
+                  std::isfinite(barometer->ground_altitude),
+              "sensor noise can't be negative, and the ground altitude must be finite");
+    }
+  }
 }
 
 MultirotorModel make_multirotor(const SymmetricFrame& frame) {

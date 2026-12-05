@@ -1,9 +1,13 @@
 #include "ipc/sitl_controller.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <print>
+#include <span>
+#include <string_view>
 #include <utility>
 
 #include <poll.h>
@@ -22,10 +26,21 @@ void copy(const Vec3& from, double (&to)[3]) {
   to[2] = from.z;
 }
 
-template <typename Message>
-bool send_message(int fd, const Message& message) {
+bool send_message(int fd, std::span<const std::byte> message) {
   // MSG_NOSIGNAL: a vanished peer is an error to handle, not a SIGPIPE.
-  return ::send(fd, &message, sizeof message, MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof message);
+  return ::send(fd, message.data(), message.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(message.size());
+}
+
+template <typename T>
+void append(std::vector<std::byte>& out, const T& value) {
+  const auto bytes = std::as_bytes(std::span{&value, 1});
+  out.insert(out.end(), bytes.begin(), bytes.end());
+}
+
+// Truncates, and pads with NUL bytes.
+void write_name(std::string_view name, char (&to)[SIM_SITL_NAME_SIZE]) {
+  std::memset(to, 0, sizeof to);
+  std::memcpy(to, name.data(), std::min<std::size_t>(name.size(), sizeof to));
 }
 
 }  // namespace
@@ -36,17 +51,35 @@ SitlController::SitlController(std::string vehicle_name, const MultirotorModel& 
       rotor_count_{model.rotors.size()},
       step_ns_{static_cast<std::uint64_t>(std::llround(step_size * 1e9))},
       listener_{std::move(socket_path)} {
-  hello_.header = {.type = SIM_SITL_HELLO, .version = SIM_SITL_PROTOCOL_VERSION};
-  hello_.rotor_count = static_cast<std::uint32_t>(rotor_count_);
-  hello_.step_ns = step_ns_;
-  hello_.mass = model.body.mass;
-  copy(model.body.inertia, hello_.inertia);
-  hello_.thrust_coefficient = model.propulsion.thrust_coefficient;
-  hello_.torque_coefficient = model.propulsion.torque_coefficient;
-  hello_.max_rotor_speed = model.propulsion.max_rotor_speed;
+  sim_sitl_hello hello{};
+  hello.header = {.type = SIM_SITL_HELLO, .version = SIM_SITL_PROTOCOL_VERSION};
+  hello.rotor_count = static_cast<std::uint32_t>(rotor_count_);
+  hello.sensor_count = static_cast<std::uint32_t>(std::min<std::size_t>(model.sensors.size(), SIM_SITL_MAX_SENSORS));
+  hello.step_ns = step_ns_;
+  hello.mass = model.body.mass;
+  copy(model.body.inertia, hello.inertia);
+  hello.thrust_coefficient = model.propulsion.thrust_coefficient;
+  hello.torque_coefficient = model.propulsion.torque_coefficient;
+  hello.max_rotor_speed = model.propulsion.max_rotor_speed;
   for (std::size_t i = 0; i < rotor_count_; ++i) {
-    copy(model.rotors[i].position, hello_.rotors[i].position);
-    hello_.rotors[i].spin = model.rotors[i].spin;
+    copy(model.rotors[i].position, hello.rotors[i].position);
+    hello.rotors[i].spin = model.rotors[i].spin;
+  }
+  append(hello_, hello);
+  for (std::size_t i = 0; i < hello.sensor_count; ++i) {
+    const SensorSpec& spec = model.sensors[i];
+    sim_sitl_sensor sensor{};
+    write_name(spec.name, sensor.name);
+    write_name(sensor_type(spec), sensor.type);
+    write_name(sensor_format(spec), sensor.format);
+    sensor.rate = spec.rate;
+    sensor.latency = spec.latency;
+    copy(spec.position, sensor.position);
+    sensor.attitude[0] = spec.attitude.w;
+    sensor.attitude[1] = spec.attitude.x;
+    sensor.attitude[2] = spec.attitude.y;
+    sensor.attitude[3] = spec.attitude.z;
+    append(hello_, sensor);
   }
 
   std::println("Vehicle {}: waiting for a flight controller on {}", vehicle_name_, listener_.path().native());
@@ -95,19 +128,14 @@ bool SitlController::accept_client(int timeout_ms) {
 }
 
 bool SitlController::send_sensors(const runtime::ControllerInput& input) {
-  const SensorReadings& sensors = input.sensors;
   const VehicleState& truth = input.truth;
 
   sim_sitl_sensors message{};
   message.header = {.type = SIM_SITL_SENSORS, .version = SIM_SITL_PROTOCOL_VERSION};
-  message.flags = (sensors.barometer_fresh ? SIM_SITL_BAROMETER_FRESH : 0u) |
-                  (reset_pending_ ? SIM_SITL_RESET : 0u) | (truth.on_ground ? SIM_SITL_ON_GROUND : 0u);
+  message.flags = (reset_pending_ ? SIM_SITL_RESET : 0u) | (truth.on_ground ? SIM_SITL_ON_GROUND : 0u);
+  message.measurement_count = static_cast<std::uint32_t>(input.measurements.size());
   message.sequence = sequence_;
   message.time_ns = input.step * step_ns_;
-  copy(sensors.imu.specific_force, message.accelerometer);
-  copy(sensors.imu.angular_velocity, message.gyroscope);
-  message.pressure = sensors.barometer.pressure;
-  message.temperature = sensors.barometer.temperature;
   message.pilot[0] = pilot_.roll;
   message.pilot[1] = pilot_.pitch;
   message.pilot[2] = pilot_.yaw;
@@ -120,7 +148,19 @@ bool SitlController::send_sensors(const runtime::ControllerInput& input) {
   message.truth.attitude[3] = truth.attitude.z;
   copy(truth.angular_velocity, message.truth.angular_velocity);
 
-  if (!send_message(client_.get(), message)) {
+  message_.clear();
+  append(message_, message);
+  for (const Measurement& measurement : input.measurements) {
+    append(message_, sim_sitl_measurement{
+                         .sensor = static_cast<std::uint32_t>(measurement.sensor),
+                         .size = static_cast<std::uint32_t>(measurement.data.size()),
+                         .sample_time_ns = measurement.sample_step * step_ns_,
+                     });
+    message_.insert(message_.end(), measurement.data.begin(), measurement.data.end());
+    message_.resize((message_.size() + 7) / 8 * 8, std::byte{0});
+  }
+
+  if (!send_message(client_.get(), message_)) {
     disconnect("could not send sensor data");
     return false;
   }

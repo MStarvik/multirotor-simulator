@@ -2,7 +2,8 @@
 
 A small multirotor simulator for Linux, built for testing a flight control
 stack in software-in-the-loop (SITL). It simulates the rigid-body dynamics of a
-multirotor and its rotors, an IMU and a barometer, for one vehicle or several. A
+multirotor and its rotors, and its sensors (IMUs and barometers, each at its own
+rate, latency and mounting), for one vehicle or several. A
 flight controller per vehicle connects over a UNIX domain socket and runs in
 lockstep with the simulation. Viewers written directly against Vulkan and Wayland
 show the vehicles, and other processes can draw setpoints and trajectories in them

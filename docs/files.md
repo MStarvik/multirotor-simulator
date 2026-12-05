@@ -55,8 +55,9 @@ vehicle's position in the world.
 | `<collision>`, exactly one | No attributes. Holds the shapes the vehicle collides with, `<box>` and `<cylinder>` elements |
 | `<box>` | `size` (extents along its own x, y and z); `position` of its center, default `0 0 0`; `rpy`, its rotation as Z-Y-X Euler angles "roll pitch yaw", default `0 0 0` |
 | `<cylinder>` | `diameter` and `height`, its axis along its own z; `position` and `rpy` as for a box |
-| `<sensor type="imu">`, exactly one | `name`, optional; noise densities `accel_noise_density` (m/s²/√Hz), `accel_bias_random_walk` (m/s³/√Hz), `gyro_noise_density` (rad/s/√Hz), `gyro_bias_random_walk` (rad/s²/√Hz), default 0. It samples every step. |
-| `<sensor type="barometer">`, exactly one | `name`, optional; `rate` (Hz); `noise_stddev` (Pa, white noise per sample), `drift_random_walk` (Pa/√s), `ground_altitude` (m above sea level at z = 0), default 0 |
+| `<sensor>`, any number, at most 32 | `type`: `imu` or `barometer`; `name`, unique on the vehicle and valid like a vehicle's, default the type; `rate` (samples per second), default 0, which samples every step; `latency` (s from sampling to delivery), default 0; `position` where it is mounted, default `0 0 0`; `rpy`, how it is turned, as Z-Y-X Euler angles "roll pitch yaw" from the body frame, default `0 0 0`; and its type's own settings, below. Flight controllers get the sensors in this order. |
+| `<sensor type="imu">` | Noise densities `accel_noise_density` (m/s²/√Hz), `accel_bias_random_walk` (m/s³/√Hz), `gyro_noise_density` (rad/s/√Hz), `gyro_bias_random_walk` (rad/s²/√Hz), default 0. It measures in its own frame; where it is mounted doesn't yet add the acceleration of turning about the center of mass. |
+| `<sensor type="barometer">` | `noise_stddev` (Pa, white noise per sample), `drift_random_walk` (Pa/√s), `ground_altitude` (m above sea level at z = 0), default 0. It measures at the height it is mounted at. |
 | `<visual>`, at most one | `asset`: a `.glb` file relative to the vehicle file, or an asset's name (`sha256:` and 64 hexadecimal digits) already added to the simulator; `scale` along the body axes, default `1 1 1`; `tint`, multiplying the mesh's colors, default `1 1 1` |
 
 **How it looks** is up to its `<visual>`, a mesh in binary glTF (`.glb`), which

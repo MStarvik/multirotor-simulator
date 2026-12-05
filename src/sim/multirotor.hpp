@@ -4,7 +4,7 @@
 #include <vector>
 
 #include "sim/math.hpp"
-#include "sim/sensor_params.hpp"
+#include "sim/sensor_spec.hpp"
 
 // Frames: the world frame is NED (x north, y east, z down) and the body frame is
 // FRD (x forward, y right, z down), as in PX4 and MAVLink.
@@ -58,11 +58,16 @@ struct CollisionShape {
 struct MultirotorModel {
   BodyParams body;
   PropulsionParams propulsion;
-  SensorParams sensors;
+  std::vector<SensorSpec> sensors;
   FrameGeometry geometry;  // Only for drawing it.
   std::vector<Rotor> rotors;
   std::vector<CollisionShape> collision;
 };
+
+inline constexpr std::size_t max_sensors = 32;
+
+// An IMU sampled every step and a barometer at 50 Hz, as generated frames have.
+[[nodiscard]] std::vector<SensorSpec> default_sensors();
 
 // Throws std::invalid_argument, saying why, for a model the simulation can't use.
 void validate(const MultirotorModel& model);
@@ -74,7 +79,7 @@ struct SymmetricFrame {
   double rotor_height = 0.03;  // Height of the rotors above the center of mass, m.
   BodyParams body;
   PropulsionParams propulsion;
-  SensorParams sensors;
+  std::vector<SensorSpec> sensors = default_sensors();
   FrameGeometry geometry;
 };
 

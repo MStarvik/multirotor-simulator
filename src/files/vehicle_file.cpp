@@ -4,7 +4,7 @@
 #include <format>
 #include <fstream>
 #include <iterator>
-#include <set>
+#include <variant>
 #include <span>
 #include <sstream>
 #include <stdexcept>
@@ -106,31 +106,35 @@ void read_visual(Attributes attributes, const std::filesystem::path* directory, 
   vehicle.visual = visual;
 }
 
-// Returns the sensor's type.
-std::string read_sensor(Attributes attributes, SensorParams& sensors, std::set<std::string>& names) {
-  if (const auto name = attributes.text("name")) {
-    if (!names.emplace(*name).second) {
-      attributes.fail(std::format("there are two sensors named '{}'", *name));
-    }
-  }
+SensorSpec read_sensor(Attributes attributes, const std::vector<SensorSpec>& others) {
   const std::string type{attributes.required_text("type")};
+  SensorSpec sensor{.name = std::string{attributes.text("name").value_or(type)},
+                    .rate = attributes.number("rate").value_or(0.0),
+                    .latency = attributes.number("latency").value_or(0.0),
+                    .position = attributes.vec3("position").value_or(Vec3{}),
+                    .attitude = attributes.rotation("rpy"),
+                    .settings = ImuParams{}};
+  if (std::ranges::contains(others, sensor.name, &SensorSpec::name)) {
+    attributes.fail(std::format("there are two sensors named '{}'; name them apart", sensor.name));
+  }
   if (type == "imu") {
-    ImuParams& imu = sensors.imu;
-    imu.accel_noise_density = attributes.number("accel_noise_density").value_or(0.0);
-    imu.accel_bias_random_walk = attributes.number("accel_bias_random_walk").value_or(0.0);
-    imu.gyro_noise_density = attributes.number("gyro_noise_density").value_or(0.0);
-    imu.gyro_bias_random_walk = attributes.number("gyro_bias_random_walk").value_or(0.0);
+    sensor.settings = ImuParams{
+        .accel_noise_density = attributes.number("accel_noise_density").value_or(0.0),
+        .accel_bias_random_walk = attributes.number("accel_bias_random_walk").value_or(0.0),
+        .gyro_noise_density = attributes.number("gyro_noise_density").value_or(0.0),
+        .gyro_bias_random_walk = attributes.number("gyro_bias_random_walk").value_or(0.0),
+    };
   } else if (type == "barometer") {
-    BarometerParams& barometer = sensors.barometer;
-    barometer.rate = attributes.required_number("rate");
-    barometer.noise_stddev = attributes.number("noise_stddev").value_or(0.0);
-    barometer.drift_random_walk = attributes.number("drift_random_walk").value_or(0.0);
-    barometer.ground_altitude = attributes.number("ground_altitude").value_or(0.0);
+    sensor.settings = BarometerParams{
+        .noise_stddev = attributes.number("noise_stddev").value_or(0.0),
+        .drift_random_walk = attributes.number("drift_random_walk").value_or(0.0),
+        .ground_altitude = attributes.number("ground_altitude").value_or(0.0),
+    };
   } else {
     attributes.fail(std::format("there is no sensor type '{}'; there are imu and barometer", type));
   }
   attributes.finish();
-  return type;
+  return sensor;
 }
 
 }  // namespace
@@ -144,9 +148,6 @@ Vehicle read_vehicle(const xml::Document& document, pugi::xml_node node, const s
   int bodies = 0;
   int propulsions = 0;
   int collisions = 0;
-  int imus = 0;
-  int barometers = 0;
-  std::set<std::string> sensor_names;
   for (const pugi::xml_node child : document.children(node)) {
     const std::string_view name = child.name();
     if (name == "body") {
@@ -169,8 +170,7 @@ Vehicle read_vehicle(const xml::Document& document, pugi::xml_node node, const s
       }
       read_visual({document, child}, directory, vehicle);
     } else if (name == "sensor") {
-      const std::string type = read_sensor({document, child}, model.sensors, sensor_names);
-      ++(type == "imu" ? imus : barometers);
+      model.sensors.push_back(read_sensor({document, child}, model.sensors));
     } else {
       document.fail(child, std::format("a <{}> has no <{}>", node.name(), name));
     }
@@ -184,8 +184,6 @@ Vehicle read_vehicle(const xml::Document& document, pugi::xml_node node, const s
   exactly_one(bodies, "<body>");
   exactly_one(propulsions, "<propulsion>");
   exactly_one(collisions, "<collision>");
-  exactly_one(imus, "imu <sensor>");
-  exactly_one(barometers, "barometer <sensor>");
   try {
     validate(model);
   } catch (const std::invalid_argument& error) {
@@ -282,19 +280,32 @@ std::string write_vehicle(const MultirotorModel& model, const std::optional<runt
     out += "/>\n";
   }
 
-  const ImuParams& imu = model.sensors.imu;
-  std::format_to(line,
-                 "  <sensor type=\"imu\" name=\"imu\" accel_noise_density=\"{}\" accel_bias_random_walk=\"{}\"\n"
-                 "          gyro_noise_density=\"{}\" gyro_bias_random_walk=\"{}\"/>\n",
-                 format_number(imu.accel_noise_density), format_number(imu.accel_bias_random_walk),
-                 format_number(imu.gyro_noise_density), format_number(imu.gyro_bias_random_walk));
-  const BarometerParams& barometer = model.sensors.barometer;
-  std::format_to(line,
-                 "  <sensor type=\"barometer\" name=\"barometer\" rate=\"{}\" noise_stddev=\"{}\" "
-                 "drift_random_walk=\"{}\"\n"
-                 "          ground_altitude=\"{}\"/>\n",
-                 format_number(barometer.rate), format_number(barometer.noise_stddev),
-                 format_number(barometer.drift_random_walk), format_number(barometer.ground_altitude));
+  for (const SensorSpec& sensor : model.sensors) {
+    std::format_to(line, "  <sensor type=\"{}\" name=\"{}\"", sensor_type(sensor), sensor.name);
+    if (sensor.rate != 0.0) {
+      std::format_to(line, " rate=\"{}\"", format_number(sensor.rate));
+    }
+    if (sensor.latency != 0.0) {
+      std::format_to(line, " latency=\"{}\"", format_number(sensor.latency));
+    }
+    if (sensor.position.x != 0.0 || sensor.position.y != 0.0 || sensor.position.z != 0.0) {
+      std::format_to(line, " position=\"{}\"", format_vec3(sensor.position));
+    }
+    if (const Euler angles = to_euler(sensor.attitude); angles.roll != 0.0 || angles.pitch != 0.0 || angles.yaw != 0.0) {
+      std::format_to(line, " rpy=\"{}\"", format_vec3({angles.roll, angles.pitch, angles.yaw}));
+    }
+    if (const auto* imu = std::get_if<ImuParams>(&sensor.settings)) {
+      std::format_to(line,
+                     "\n          accel_noise_density=\"{}\" accel_bias_random_walk=\"{}\"\n"
+                     "          gyro_noise_density=\"{}\" gyro_bias_random_walk=\"{}\"/>\n",
+                     format_number(imu->accel_noise_density), format_number(imu->accel_bias_random_walk),
+                     format_number(imu->gyro_noise_density), format_number(imu->gyro_bias_random_walk));
+    } else if (const auto* barometer = std::get_if<BarometerParams>(&sensor.settings)) {
+      std::format_to(line, "\n          noise_stddev=\"{}\" drift_random_walk=\"{}\" ground_altitude=\"{}\"/>\n",
+                     format_number(barometer->noise_stddev), format_number(barometer->drift_random_walk),
+                     format_number(barometer->ground_altitude));
+    }
+  }
   out += "</vehicle>\n";
   return out;
 }

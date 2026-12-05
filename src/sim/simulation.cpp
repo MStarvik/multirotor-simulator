@@ -53,6 +53,15 @@ std::uint64_t mix(std::uint64_t x) {
   return x ^ (x >> 31);
 }
 
+// FNV-1a: a name's own number, the same on every run and platform.
+std::uint64_t name_hash(std::string_view name) {
+  std::uint64_t h = 0xcbf29ce484222325;
+  for (const char c : name) {
+    h = (h ^ static_cast<unsigned char>(c)) * 0x100000001b3;
+  }
+  return h;
+}
+
 // Jolt's frame is the world frame: x north, y east, z down.
 JPH::Vec3 to_jolt(const Vec3& v) {
   return {static_cast<float>(v.x), static_cast<float>(v.y), static_cast<float>(v.z)};
@@ -361,7 +370,7 @@ Vehicle::Vehicle(MultirotorModel model, const VehicleState& initial_state, doubl
 void Vehicle::reset() {
   state_ = initial_state_;
   commands_ = {};
-  sensors_.reset(seed_);
+  sensors_.reset();
 }
 
 Vehicle::Wrench Vehicle::update_forces() {
@@ -406,13 +415,15 @@ Simulation::~Simulation() = default;
 Simulation::Simulation(Simulation&&) noexcept = default;
 Simulation& Simulation::operator=(Simulation&&) noexcept = default;
 
-std::size_t Simulation::add_vehicle(MultirotorModel model, const VehicleState& initial_state) {
+std::size_t Simulation::add_vehicle(MultirotorModel model, const VehicleState& initial_state, std::string_view name) {
   validate(model);
-  Vehicle vehicle{std::move(model), initial_state, step_size_, mix(seed_ ^ mix(vehicles_added_))};
+  // By name, so that a vehicle's noise doesn't depend on what else was added.
+  const std::uint64_t noise = name.empty() ? mix(vehicles_added_) : mix(name_hash(name));
+  Vehicle vehicle{std::move(model), initial_state, step_size_, mix(seed_ ^ noise)};
   add_body(vehicle);
   lift_out_of_obstacles(vehicle);
   ++vehicles_added_;
-  vehicle.sensors_.sample(vehicle.state_, 0);
+  vehicle.sensors_.update(vehicle.state_, 0);
   vehicles_.push_back(std::move(vehicle));
   return vehicles_.size() - 1;
 }
@@ -689,7 +700,7 @@ void Simulation::step() {
     state.angular_velocity = rotate(conjugate(state.attitude), from_jolt(bodies.GetAngularVelocity(id)));
     state.acceleration = (state.velocity - previous_velocity) / step_size_;
     state.on_ground = physics_->support.supported(id);
-    vehicle.sensors_.sample(state, steps_);
+    vehicle.sensors_.update(state, steps_);
   }
 }
 
@@ -707,7 +718,7 @@ void Simulation::reset() {
     vehicle.reset();
     add_body(vehicle);
     lift_out_of_obstacles(vehicle);
-    vehicle.sensors_.sample(vehicle.state_, 0);
+    vehicle.sensors_.update(vehicle.state_, 0);
   }
 }
 

@@ -24,8 +24,9 @@
     <cylinder position="0.194855716 -0.1125 -0.047" diameter="0.24" height="0.004"/>
   </collision>
   <visual asset="hexarotor.glb"/>
-  <sensor type="imu" name="imu" accel_noise_density="0.00186" accel_bias_random_walk="0.006"
+  <sensor type="imu" name="imu"
+          accel_noise_density="0.00186" accel_bias_random_walk="0.006"
           gyro_noise_density="0.00018665" gyro_bias_random_walk="3.8785e-05"/>
-  <sensor type="barometer" name="barometer" rate="50" noise_stddev="1.5" drift_random_walk="0.2"
-          ground_altitude="0"/>
+  <sensor type="barometer" name="barometer" rate="50"
+          noise_stddev="1.5" drift_random_walk="0.2" ground_altitude="0"/>
 </vehicle>

@@ -79,7 +79,7 @@ void SimRunner::add(VehicleSpec spec) {
     throw std::invalid_argument{std::format("there can be at most {} vehicles", max_vehicles)};
   }
   std::unique_ptr<FlightController> controller = make_controller_(spec);
-  simulation_.add_vehicle(spec.model, spec.initial_state);
+  simulation_.add_vehicle(spec.model, spec.initial_state, spec.name);
   vehicles_.push_back({.controller = std::move(controller), .answer = std::nullopt});
   change_roster([&](std::vector<VehicleSpec>& vehicles) { vehicles.push_back(std::move(spec)); });
 }
@@ -325,7 +325,7 @@ bool SimRunner::step() {
         .step = simulation_.step_count(),
         .time = simulation_.time(),
         .step_size = simulation_.step_size(),
-        .sensors = simulated.sensors(),
+        .measurements = simulated.sensors().delivered(),
         .truth = simulated.state(),
     });
     all_answered = all_answered && vehicle.answer.has_value();
@@ -357,7 +357,6 @@ void SimRunner::publish() {
     const sim::Vehicle& vehicle = simulation_.vehicles()[i];
     next_snapshot_.vehicles[i] = {
         .state = vehicle.state(),
-        .sensors = vehicle.sensors(),
         .waiting_for_controller = waiting_for_controllers_ && !vehicles_[i].answer,
         .controller_connected = vehicles_[i].controller->connected(),
     };

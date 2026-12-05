@@ -5,16 +5,19 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <format>
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <optional>
-#include <span>
 #include <print>
+#include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -91,6 +94,10 @@ struct Vehicle {
   ipc::UniqueFd fd;  // Closed once the simulator has closed it.
   std::unique_ptr<control::AttitudeController> controller;
   std::uint64_t step_ns = 0;
+  // Its barometer, if it has one, among the sensors the hello lists, and its latest
+  // pressure, which the demo prints.
+  std::optional<std::uint32_t> barometer{};
+  double pressure = std::numeric_limits<double>::quiet_NaN();
   // Rate mode: whether the motors may run. It disarms on connecting and on a reset,
   // and what arms it depends on the input: the first key, or the joystick's throttle
   // idle. The demo flies armed. Angle mode instead keeps the motors off on the
@@ -134,11 +141,25 @@ void connect(Vehicle& vehicle, runtime::FlightMode mode) {
     }
   }
 
+  std::vector<unsigned char> message(SIM_SITL_MAX_MESSAGE_SIZE);
+  const ssize_t length = ::recv(vehicle.fd.get(), message.data(), message.size(), 0);
   sim_sitl_hello hello{};
-  if (::recv(vehicle.fd.get(), &hello, sizeof hello, 0) != static_cast<ssize_t>(sizeof hello) ||
-      hello.header.type != SIM_SITL_HELLO || hello.header.version != SIM_SITL_PROTOCOL_VERSION) {
+  if (length >= static_cast<ssize_t>(sizeof hello)) {
+    std::memcpy(&hello, message.data(), sizeof hello);
+  }
+  if (length < static_cast<ssize_t>(sizeof hello) || hello.header.type != SIM_SITL_HELLO ||
+      hello.header.version != SIM_SITL_PROTOCOL_VERSION || hello.sensor_count > SIM_SITL_MAX_SENSORS ||
+      static_cast<std::size_t>(length) != sizeof hello + hello.sensor_count * sizeof(sim_sitl_sensor)) {
     throw std::runtime_error{std::format("vehicle {}: expected a hello of protocol version {}", vehicle.name,
                                          SIM_SITL_PROTOCOL_VERSION)};
+  }
+  vehicle.barometer.reset();
+  for (std::uint32_t i = 0; i < hello.sensor_count && !vehicle.barometer; ++i) {
+    sim_sitl_sensor sensor{};
+    std::memcpy(&sensor, message.data() + sizeof hello + i * sizeof sensor, sizeof sensor);
+    if (std::string_view{sensor.format, ::strnlen(sensor.format, sizeof sensor.format)} == "barometer/1") {
+      vehicle.barometer = i;
+    }
   }
   if (hello.step_ns == 0) {
     throw std::runtime_error{std::format("vehicle {}: the simulator's step is 0", vehicle.name)};
@@ -164,7 +185,8 @@ void print_state(double time, const VehicleState& state, double pressure, const 
 
 // Answers one sensors message. Returns false if the vehicle's state has diverged.
 // `joystick` is the joystick's sticks, when it flies.
-bool fly(Vehicle& vehicle, const sim_sitl_sensors& sensors, const runtime::Options& options,
+bool fly(Vehicle& vehicle, const sim_sitl_sensors& sensors, std::span<const unsigned char> message,
+         const runtime::Options& options,
          const std::optional<runtime::PilotInput>& joystick, std::size_t name_width) {
   const VehicleState truth{
       .position = to_vec3(sensors.truth.position),
@@ -174,15 +196,21 @@ bool fly(Vehicle& vehicle, const sim_sitl_sensors& sensors, const runtime::Optio
       .angular_velocity = to_vec3(sensors.truth.angular_velocity),
       .on_ground = (sensors.flags & SIM_SITL_ON_GROUND) != 0,
   };
-  const SensorReadings readings{
-      .imu = {.specific_force = to_vec3(sensors.accelerometer), .angular_velocity = to_vec3(sensors.gyroscope)},
-      .barometer = {.pressure = sensors.pressure, .temperature = sensors.temperature},
-      .barometer_fresh = (sensors.flags & SIM_SITL_BAROMETER_FRESH) != 0,
-  };
+  // The controller flies by the true state; only the barometer is read, to print.
+  std::size_t offset = sizeof sensors;
+  sim_sitl_measurement measurement{};
+  const unsigned char* data = nullptr;
+  while (sim_sitl_read_measurement(message.data(), message.size(), &offset, &measurement, &data)) {
+    if (measurement.sensor == vehicle.barometer && measurement.size >= sizeof(sim_sitl_barometer)) {
+      sim_sitl_barometer barometer{};
+      std::memcpy(&barometer, data, sizeof barometer);
+      vehicle.pressure = barometer.pressure;
+    }
+  }
   const double time = static_cast<double>(sensors.time_ns) * 1e-9;
 
   if (options.demo && sensors.time_ns % 1'000'000'000 == 0) {
-    print_state(time, truth, sensors.pressure, vehicle.name, name_width);
+    print_state(time, truth, vehicle.pressure, vehicle.name, name_width);
   }
   if (!is_finite(truth.position) || !is_finite(truth.attitude)) {
     std::println(stderr, "error: the simulation of vehicle {} diverged", vehicle.name);
@@ -215,7 +243,7 @@ bool fly(Vehicle& vehicle, const sim_sitl_sensors& sensors, const runtime::Optio
                                          .step = sensors.time_ns / vehicle.step_ns,
                                          .time = time,
                                          .step_size = static_cast<double>(vehicle.step_ns) * 1e-9,
-                                         .sensors = readings,
+                                         .measurements = {},
                                          .truth = truth,
                                      })
                                      .value_or(MotorCommands{});
@@ -258,6 +286,7 @@ int run(const runtime::Options& options) {
   }
 
   std::vector<pollfd> entries;
+  std::vector<unsigned char> message(SIM_SITL_MAX_MESSAGE_SIZE);
   while (true) {
     if (std::ranges::none_of(vehicles, [](const Vehicle& v) { return static_cast<bool>(v.fd); })) {
       return EXIT_SUCCESS;
@@ -285,9 +314,8 @@ int run(const runtime::Options& options) {
       if (entries[i].revents == 0) {
         continue;
       }
-      sim_sitl_sensors sensors{};
       // MSG_TRUNC makes recv return the real length of an oversized message.
-      const ssize_t length = ::recv(vehicle.fd.get(), &sensors, sizeof sensors, MSG_TRUNC);
+      const ssize_t length = ::recv(vehicle.fd.get(), message.data(), message.size(), MSG_TRUNC);
       if (length < 0 && errno == EINTR) {
         continue;
       }
@@ -295,11 +323,16 @@ int run(const runtime::Options& options) {
         vehicle.fd.reset();  // The simulator exited, or removed the vehicle.
         continue;
       }
-      if (length != static_cast<ssize_t>(sizeof sensors) || sensors.header.type != SIM_SITL_SENSORS ||
+      sim_sitl_sensors sensors{};
+      if (length >= static_cast<ssize_t>(sizeof sensors) && static_cast<std::size_t>(length) <= message.size()) {
+        std::memcpy(&sensors, message.data(), sizeof sensors);
+      }
+      if (static_cast<std::size_t>(length) > message.size() || sensors.header.type != SIM_SITL_SENSORS ||
           sensors.header.version != SIM_SITL_PROTOCOL_VERSION) {
         throw std::runtime_error{std::format("vehicle {}: unexpected message from the simulator", vehicle.name)};
       }
-      if (!fly(vehicle, sensors, options, sticks, name_width)) {
+      if (!fly(vehicle, sensors, std::span{message}.first(static_cast<std::size_t>(length)), options, sticks,
+               name_width)) {
         return EXIT_FAILURE;
       }
     }

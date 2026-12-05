@@ -7,7 +7,8 @@
 //
 // For brevity it controls position from the ground truth that the simulator sends
 // along. A real flight controller would estimate its state from the IMU and
-// barometer instead; the attitude loop here does use the gyroscope.
+// barometer instead; the attitude loop here does use the gyroscope, which it reads
+// from the vehicle's first IMU.
 //
 // Usage: sitl-example-client [--instance NAME | --socket-dir DIR] [--vehicle NAME]
 // The defaults match the simulator and scenes/demo.xml: instance "default", vehicle
@@ -94,7 +95,7 @@ static setpoint setpoint_at(vec3 start, double time) {
 // Position control with a geometric attitude controller (Lee, Leok and McClamroch,
 // "Geometric tracking control of a quadrotor UAV on SE(3)", 2010), then a mixer
 // that is exact for frames with rotors evenly spaced on a circle.
-static void control(const struct sim_sitl_hello* vehicle, const struct sim_sitl_sensors* sensors,
+static void control(const struct sim_sitl_hello* vehicle, const struct sim_sitl_sensors* sensors, vec3 rate,
                     setpoint target, double motors[]) {
   const struct sim_sitl_ground_truth* truth = &sensors->truth;
   const vec3 position = from_array(truth->position);
@@ -125,7 +126,6 @@ static void control(const struct sim_sitl_hello* vehicle, const struct sim_sitl_
   // Attitude error e_R = ½ vee(R_dᵀ R − Rᵀ R_d), in the body frame.
   const vec3 attitude_error = scale(0.5, (vec3){dot(z_d, y_b) - dot(y_d, z_b), dot(x_d, z_b) - dot(z_d, x_b),
                                                 dot(y_d, x_b) - dot(x_d, y_b)});
-  const vec3 rate = from_array(sensors->gyroscope);
   const vec3 angular_accel = sub(scale(-attitude_gain, attitude_error), scale(rate_gain, rate));
   const vec3 torque = {vehicle->inertia[0] * angular_accel.x, vehicle->inertia[1] * angular_accel.y,
                        vehicle->inertia[2] * angular_accel.z};
@@ -264,10 +264,34 @@ int main(int argc, char** argv) {
   // The simulator creates its socket before the SITL sockets, so it's there.
   viz = connect_to(viz_path, 1);
 
+  // Messages vary in length, with records after a header, so they are received whole
+  // into a buffer and copied out of it.
+  static unsigned char message[SIM_SITL_MAX_MESSAGE_SIZE];
+  ssize_t length = recv(sitl, message, sizeof message, 0);
   struct sim_sitl_hello vehicle;
-  if (recv(sitl, &vehicle, sizeof vehicle, 0) != sizeof vehicle || vehicle.header.type != SIM_SITL_HELLO ||
-      vehicle.header.version != SIM_SITL_PROTOCOL_VERSION) {
+  if (length >= (ssize_t)sizeof vehicle) {
+    memcpy(&vehicle, message, sizeof vehicle);
+  }
+  if (length < (ssize_t)sizeof vehicle || vehicle.header.type != SIM_SITL_HELLO ||
+      vehicle.header.version != SIM_SITL_PROTOCOL_VERSION ||
+      (size_t)length != sizeof vehicle + vehicle.sensor_count * sizeof(struct sim_sitl_sensor)) {
     fprintf(stderr, "error: expected a hello message of protocol version %u\n", SIM_SITL_PROTOCOL_VERSION);
+    return EXIT_FAILURE;
+  }
+
+  // The vehicle's sensors follow the hello. Measurements name them by their place.
+  uint32_t imu = UINT32_MAX;
+  double imu_attitude[4] = {1.0, 0.0, 0.0, 0.0};
+  for (uint32_t i = 0; i < vehicle.sensor_count && imu == UINT32_MAX; ++i) {
+    struct sim_sitl_sensor sensor;
+    memcpy(&sensor, message + sizeof vehicle + i * sizeof sensor, sizeof sensor);
+    if (strncmp(sensor.format, "imu/1", sizeof sensor.format) == 0) {
+      imu = i;
+      memcpy(imu_attitude, sensor.attitude, sizeof imu_attitude);
+    }
+  }
+  if (imu == UINT32_MAX) {
+    fprintf(stderr, "error: the vehicle has no IMU to read its rates from\n");
     return EXIT_FAILURE;
   }
   printf("Vehicle: %u rotors, %.2f kg, step %.3f ms\n", vehicle.rotor_count, vehicle.mass,
@@ -282,11 +306,27 @@ int main(int argc, char** argv) {
 
   // The lockstep loop: one sensor message in, one actuator message out.
   struct sim_sitl_sensors sensors;
-  ssize_t length;
-  while ((length = recv(sitl, &sensors, sizeof sensors, 0)) > 0) {
-    if (length != sizeof sensors || sensors.header.type != SIM_SITL_SENSORS) {
+  vec3 rate = {0};  // The latest gyroscope reading, in the body frame.
+  while ((length = recv(sitl, message, sizeof message, 0)) > 0) {
+    if (length < (ssize_t)sizeof sensors) {
       fprintf(stderr, "error: unexpected message\n");
       return EXIT_FAILURE;
+    }
+    memcpy(&sensors, message, sizeof sensors);
+    if (sensors.header.type != SIM_SITL_SENSORS) {
+      fprintf(stderr, "error: unexpected message\n");
+      return EXIT_FAILURE;
+    }
+    size_t offset = sizeof sensors;
+    struct sim_sitl_measurement measurement;
+    const unsigned char* data;
+    while (sim_sitl_read_measurement(message, (size_t)length, &offset, &measurement, &data)) {
+      if (measurement.sensor == imu && measurement.size >= sizeof(struct sim_sitl_imu)) {
+        struct sim_sitl_imu reading;
+        memcpy(&reading, data, sizeof reading);
+        // From the IMU's frame into the body's.
+        rate = rotate(imu_attitude, from_array(reading.angular_velocity));
+      }
     }
     if (sensors.flags & SIM_SITL_RESET) {
       trail_length = 0;
@@ -306,7 +346,7 @@ int main(int argc, char** argv) {
         .header = {.type = SIM_SITL_ACTUATORS, .version = SIM_SITL_PROTOCOL_VERSION},
         .sequence = sensors.sequence,
     };
-    control(&vehicle, &sensors, target, actuators.motors);
+    control(&vehicle, &sensors, rate, target, actuators.motors);
     if (send(sitl, &actuators, sizeof actuators, MSG_NOSIGNAL) != sizeof actuators) {
       fprintf(stderr, "error: lost the connection to the simulator\n");
       return EXIT_FAILURE;

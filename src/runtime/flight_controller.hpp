@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 
 #include "sim/sensors.hpp"
 #include "sim/simulation.hpp"
@@ -24,7 +25,8 @@ struct ControllerInput {
   std::uint64_t step;
   double time;       // s
   double step_size;  // s
-  const SensorReadings& sensors;
+  // The measurements delivered at this step, by the vehicle's sensors in its model.
+  std::span<const Measurement> measurements;
   // The true state. Built-in controllers may use it; an external flight controller
   // gets it for logging and estimator evaluation only.
   const VehicleState& truth;

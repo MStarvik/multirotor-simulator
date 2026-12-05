@@ -82,9 +82,14 @@ void test_round_trip() {
                    near(sim::rotate(a.rotation, x), sim::rotate(b.rotation, x));
   }
   check(shapes_equal, "each collision shape reads back");
-  check(read.sensors.imu.gyro_noise_density == model.sensors.imu.gyro_noise_density &&
-            read.sensors.barometer.rate == model.sensors.barometer.rate,
-        "the sensors read back");
+  bool sensors_equal = read.sensors.size() == model.sensors.size();
+  for (std::size_t i = 0; sensors_equal && i < read.sensors.size(); ++i) {
+    const sim::SensorSpec& a = read.sensors[i];
+    const sim::SensorSpec& b = model.sensors[i];
+    sensors_equal = a.name == b.name && a.rate == b.rate && a.latency == b.latency &&
+                    sim::sensor_type(a) == sim::sensor_type(b);
+  }
+  check(sensors_equal, "the sensors read back");
 }
 
 const std::string minimal_vehicle_body = R"(
@@ -114,8 +119,20 @@ void test_vehicle_errors() {
   check(vehicle_error(vehicle(typo)).contains("needs a mass"), "a missing attribute is refused");
   check(vehicle_error(vehicle(minimal_vehicle_body + R"(<rotor position="0 0 0" spin="up"/>)")).contains("spin"),
         "a bad spin is refused");
-  check(vehicle_error(vehicle(minimal_vehicle_body + R"(<sensor type="imu"/>)")).contains("exactly one imu"),
-        "a vehicle has one IMU");
+  check(vehicle_error(vehicle(minimal_vehicle_body + R"(<sensor type="imu"/>)")).contains("two sensors named 'imu'"),
+        "two sensors of a type need names apart");
+  const sim::MultirotorModel two_imus = sim::files::parse_vehicle(vehicle(
+      minimal_vehicle_body +
+      R"(<sensor type="imu" name="imu2" rate="400" latency="0.002" position="0.1 0 0" rpy="0 0 1.5"/>)")).model;
+  check(two_imus.sensors.size() == 3 && two_imus.sensors[2].rate == 400.0 && two_imus.sensors[2].latency == 0.002 &&
+            two_imus.sensors[2].position.x == 0.1 &&
+            std::abs(sim::to_euler(two_imus.sensors[2].attitude).yaw - 1.5) < 1e-12,
+        "a sensor has a name, rate, latency and mounting");
+  check(sim::files::parse_vehicle(vehicle(minimal_vehicle_body.substr(0, minimal_vehicle_body.find("<sensor")))).model
+            .sensors.empty(),
+        "a vehicle needs no sensors");
+  check(vehicle_error(vehicle(minimal_vehicle_body + R"(<sensor type="imu" name="x" rate="-1"/>)")).contains("negative"),
+        "a sensor's rate can't be negative");
   check(vehicle_error(vehicle(minimal_vehicle_body + R"(<sensor type="lidar"/>)")).contains("no sensor type"),
         "an unknown sensor type is refused");
   std::string bad_number = minimal_vehicle_body;

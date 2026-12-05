@@ -90,7 +90,6 @@ struct Terrain {
 
 struct VehicleSnapshot {
   VehicleState state;
-  SensorReadings sensors;
   bool waiting_for_controller = false;  // Its flight controller hasn't answered yet.
   bool controller_connected = false;    // Always, for a built-in flight controller.
 };

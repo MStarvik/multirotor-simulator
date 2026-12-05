@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <vector>
 
 #include "sim/math.hpp"
@@ -25,8 +26,8 @@ using MotorCommands = std::array<double, max_rotors>;
 class Vehicle {
  public:
   [[nodiscard]] const VehicleState& state() const { return state_; }
-  // Measurements of the current state.
-  [[nodiscard]] const SensorReadings& sensors() const { return sensors_.readings(); }
+  // Its sensors, and the measurements they delivered at the current step.
+  [[nodiscard]] const SensorSuite& sensors() const { return sensors_; }
   [[nodiscard]] const MultirotorModel& model() const { return model_; }
 
  private:
@@ -49,7 +50,7 @@ class Vehicle {
   std::uint64_t seed_;
   VehicleState state_;
   MotorCommands commands_{};
-  Sensors sensors_;
+  SensorSuite sensors_;
   std::uint32_t body_ = 0;  // The physics body, while the Simulation has one for it.
 };
 
@@ -62,8 +63,8 @@ class Vehicle {
 class Simulation {
  public:
   // The seed drives all sensor noise, so equal seeds and inputs give equal runs.
-  // Each vehicle gets its own noise, derived from the seed and how many vehicles
-  // were added before it.
+  // Each sensor gets its own noise, derived from the seed, its vehicle's name (or
+  // without one, how many vehicles were added before it) and its own name.
   explicit Simulation(double step_size = 0.001, std::uint64_t seed = 1);
   ~Simulation();
   Simulation(Simulation&&) noexcept;
@@ -73,7 +74,7 @@ class Simulation {
   // added; removing one moves those after it down by one. A vehicle placed lower
   // than it can rest on the ground is lifted onto it, so a height of 0 means
   // landed. Its on_ground is worked out, not taken from the initial state.
-  std::size_t add_vehicle(MultirotorModel model, const VehicleState& initial_state = {});
+  std::size_t add_vehicle(MultirotorModel model, const VehicleState& initial_state = {}, std::string_view name = {});
   void remove_vehicle(std::size_t vehicle);
 
   // Obstacles are numbered like vehicles. Changing one moves or reshapes it in

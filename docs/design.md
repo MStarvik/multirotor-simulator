@@ -6,7 +6,8 @@ decisions behind it. The [build order](#build-order) says what comes first; as e
 step lands, its part moves into the README and the protocol docs. The vehicle and
 scene files have landed, and are described in [files.md](files.md), as have
 pushable obstacles and terrain; so have the snapshots, objects and assets,
-described in [sim-protocol.md](sim-protocol.md#objects-and-assets).
+described in [sim-protocol.md](sim-protocol.md#objects-and-assets), and the
+sensors, described in [sitl-protocol.md](sitl-protocol.md).
 
 ## Principles
 
@@ -241,8 +242,12 @@ Cameras that viewers show are not sensors: they stay the viewers' own.
    kept as long as the simulator rather than dropped once unused, viewers keep them
    in memory rather than on disk, nodes aren't bound to animation channels, and
    obstacles can't have meshes of their own.
-4. **Sensors**: the sensor interface, the IMU and barometer moved onto it, the
-   generic sensor message.
+4. **Sensors** (done): the sensor interface, the IMU and barometer moved onto it,
+   any number of sensors per vehicle with a rate, latency and mounting each,
+   seeded by vehicle and sensor name, and the generic sensor message: the hello
+   lists the sensors and their formats, and each step carries the measurements
+   delivered at it. Not yet: measurements as leases on a module's buffers, and an
+   IMU's position adding the acceleration of turning.
 5. **Modules**, starting with the camera renderer.
 6. **Pushable and scripted obstacles, and terrain.** Pushable obstacles (a `mass`
    on `<obstacle>`, their poses in snapshots) and terrain from height files
