@@ -65,8 +65,13 @@ Recorder:
 Pilot: flies with the sticks of a joystick, such as an RC transmitter in USB
 joystick mode, when one is connected and its throttle has been all the way down;
 else with the viewer's keys.
-  --demo              fly the demo flight (take off, hover, fly forward, hover)
-                      instead, printing the state every second
+  --mode MODE         what the sticks set: angle (roll and pitch angles, yaw
+                      rate and climb rate; centered sticks hover) or rate (acro:
+                      roll, pitch and yaw rates, and thrust; centered throttle is
+                      the thrust that hovers when level) (default: angle)
+  --demo              fly the demo flight instead, printing the state every
+                      second: in angle mode take off, hover, fly forward and
+                      hover; in rate mode take off, flip and hover
   --joystick-device PATH  the joystick's evdev device (default: the first one in
                       /dev/input/by-id)
   --channel-order ORDER  which sticks the joystick's first four axes are:
@@ -114,6 +119,16 @@ CameraMode parse_camera_mode(std::string_view text) {
   throw std::invalid_argument{std::format("--camera must be follow, chase, overhead or fixed, not '{}'", text)};
 }
 
+FlightMode parse_flight_mode(std::string_view text) {
+  if (text == "angle") {
+    return FlightMode::angle;
+  }
+  if (text == "rate") {
+    return FlightMode::rate;
+  }
+  throw std::invalid_argument{std::format("--mode must be angle or rate, not '{}'", text)};
+}
+
 // N,E,D in meters.
 Vec3 parse_position(std::string_view option, std::string_view text) {
   std::array<double, 3> coordinates{};
@@ -139,6 +154,14 @@ std::string_view to_string(CameraMode mode) {
     case CameraMode::fixed: return "fixed";
   }
   return "follow";
+}
+
+std::string_view to_string(FlightMode mode) {
+  switch (mode) {
+    case FlightMode::angle: return "angle";
+    case FlightMode::rate: return "rate";
+  }
+  return "angle";
 }
 
 // $XDG_RUNTIME_DIR is private to the user and cleaned up on logout, which is what
@@ -198,6 +221,8 @@ std::optional<Options> parse_options(std::span<char* const> args) {
       options.unpaced = true;
     } else if (option == "--demo") {
       options.demo = true;
+    } else if (option == "--mode") {
+      options.flight_mode = parse_flight_mode(value());
     } else if (option == "--joystick-device") {
       options.joystick_device = value();
     } else if (option == "--channel-order") {

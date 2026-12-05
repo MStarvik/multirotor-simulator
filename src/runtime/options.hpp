@@ -20,6 +20,12 @@ enum class CameraMode {
   fixed,     // From a fixed position, turning to keep it in view.
 };
 
+// What the pilot's sticks set.
+enum class FlightMode {
+  angle,  // Roll and pitch angles, yaw rate and climb rate.
+  rate,   // Roll, pitch and yaw rates and collective thrust: acro.
+};
+
 struct Options {
   SymmetricFrame frame;  // Shared by all vehicles.
   // Vehicle names, which name their SITL sockets. Vehicle i starts i·spacing east of
@@ -42,6 +48,7 @@ struct Options {
   // Recorder: the length of the video (default: 10).
   std::optional<double> duration;
   bool demo = false;  // Pilot: fly the demo flight instead of the sticks.
+  FlightMode flight_mode = FlightMode::angle;  // Pilot.
   // Pilot: the joystick it flies with when one is connected; empty for the first
   // found.
   std::filesystem::path joystick_device;
@@ -52,8 +59,9 @@ struct Options {
   std::uint32_t height = 720;
 };
 
-// As --camera takes it.
+// As --camera and --mode take them.
 [[nodiscard]] std::string_view to_string(CameraMode mode);
+[[nodiscard]] std::string_view to_string(FlightMode mode);
 
 // Where the sockets of the simulator with this instance name are, by default.
 [[nodiscard]] std::filesystem::path default_socket_directory(std::string_view instance);

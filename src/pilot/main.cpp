@@ -11,6 +11,7 @@
 #include <memory>
 #include <numbers>
 #include <optional>
+#include <span>
 #include <print>
 #include <stdexcept>
 #include <string>
@@ -33,7 +34,8 @@
 // (see multirotor_sim/sitl.h): the attitude controller in src/control, flown with the
 // sticks of a joystick, such as an RC transmitter, when one is connected and its
 // throttle has been idle, else those the simulator passes on, such as a viewer's
-// keyboard; or with --demo a scripted flight. Waits for the simulator if it isn't
+// keyboard; or with --demo a scripted flight. --mode says whether the sticks set
+// angles or rates. Waits for the simulator if it isn't
 // running yet, and exits once every vehicle's socket has closed, as when the
 // simulator exits.
 //
@@ -51,18 +53,33 @@ struct ScriptStep {
   runtime::PilotInput input;
 };
 
-// Take off, hover, fly forward, hover.
-constexpr std::array demo_script{
+// Angle mode: take off, hover, fly forward, hover.
+constexpr std::array angle_demo_script{
     ScriptStep{.start = 0.0, .input = {.throttle = 0.5}},
     ScriptStep{.start = 3.0, .input = {}},
     ScriptStep{.start = 5.0, .input = {.pitch = 0.3}},
     ScriptStep{.start = 7.0, .input = {}},
 };
 
+// Rate mode: arm with the throttle down, climb, coast, roll right through a full
+// turn with the throttle low, catch the fall, hover. Full stick rolls a turn a
+// second with the default gains. Nothing levels it or holds its altitude, so the
+// hover drifts.
+constexpr std::array rate_demo_script{
+    ScriptStep{.start = 0.0, .input = {.throttle = -1.0}},
+    ScriptStep{.start = 0.1, .input = {.throttle = 0.3}},
+    ScriptStep{.start = 2.0, .input = {}},
+    ScriptStep{.start = 2.5, .input = {.roll = 1.0, .throttle = -0.5}},
+    ScriptStep{.start = 3.5, .input = {.throttle = 0.6}},
+    ScriptStep{.start = 4.5, .input = {}},
+};
+
 // From the time alone, so that it starts over when the simulation is reset.
-runtime::PilotInput demo_input(double time) {
+runtime::PilotInput demo_input(runtime::FlightMode mode, double time) {
+  const std::span<const ScriptStep> script =
+      mode == runtime::FlightMode::rate ? std::span<const ScriptStep>{rate_demo_script} : angle_demo_script;
   runtime::PilotInput input;
-  for (const ScriptStep& step : demo_script) {
+  for (const ScriptStep& step : script) {
     if (step.start <= time) {
       input = step.input;
     }
@@ -76,6 +93,7 @@ struct Vehicle {
   ipc::UniqueFd fd;  // Closed once the simulator has closed it.
   std::unique_ptr<control::AttitudeController> controller;
   std::uint64_t step_ns = 0;
+  bool armed = false;  // As last said.
 };
 
 Vec3 to_vec3(const double (&v)[3]) { return {v[0], v[1], v[2]}; }
@@ -101,7 +119,7 @@ MultirotorModel to_model(const sim_sitl_hello& hello) {
 
 // Connects, waiting for the simulator if its socket isn't there yet, and reads the
 // hello.
-void connect(Vehicle& vehicle) {
+void connect(Vehicle& vehicle, runtime::FlightMode mode) {
   bool said_waiting = false;
   while (!vehicle.fd) {
     try {
@@ -123,9 +141,10 @@ void connect(Vehicle& vehicle) {
   if (hello.step_ns == 0) {
     throw std::runtime_error{std::format("vehicle {}: the simulator's step is 0", vehicle.name)};
   }
-  vehicle.controller = std::make_unique<control::AttitudeController>(to_model(hello));
+  vehicle.controller = std::make_unique<control::AttitudeController>(to_model(hello), mode);
   vehicle.step_ns = hello.step_ns;
-  std::println("Vehicle {}: connected", vehicle.name);
+  std::println("Vehicle {}: connected{}", vehicle.name,
+               mode == runtime::FlightMode::rate ? "; lower the throttle to arm" : "");
 }
 
 // With several vehicles, each line starts with the vehicle's name, padded to
@@ -172,7 +191,7 @@ bool fly(Vehicle& vehicle, const sim_sitl_sensors& sensors, const runtime::Optio
     vehicle.controller->reset();
   }
   if (options.demo) {
-    vehicle.controller->set_pilot_input(demo_input(time));
+    vehicle.controller->set_pilot_input(demo_input(options.flight_mode, time));
   } else if (joystick) {
     vehicle.controller->set_pilot_input(*joystick);
   } else {
@@ -188,6 +207,12 @@ bool fly(Vehicle& vehicle, const sim_sitl_sensors& sensors, const runtime::Optio
                                          .truth = truth,
                                      })
                                      .value_or(MotorCommands{});
+  if (const bool armed = vehicle.controller->armed(); armed != vehicle.armed) {
+    vehicle.armed = armed;
+    if (options.flight_mode == runtime::FlightMode::rate) {
+      std::println("Vehicle {}: {}", vehicle.name, armed ? "armed" : "disarmed; lower the throttle to arm");
+    }
+  }
 
   sim_sitl_actuators actuators{};
   actuators.header = {.type = SIM_SITL_ACTUATORS, .version = SIM_SITL_PROTOCOL_VERSION};
@@ -204,16 +229,18 @@ int run(const runtime::Options& options) {
     joystick.emplace(options.joystick_device, options.channel_order);
   }
 
+  std::println("Flying in {} mode", to_string(options.flight_mode));
   std::vector<Vehicle> vehicles;
   for (const std::string& name : options.vehicles) {
     vehicles.push_back({.name = name,
                         .socket = options.socket_directory / "vehicles" / std::format("{}.sock", name),
                         .fd = {},
                         .controller = nullptr,
-                        .step_ns = 0});
+                        .step_ns = 0,
+                        .armed = false});
   }
   for (Vehicle& vehicle : vehicles) {
-    connect(vehicle);
+    connect(vehicle, options.flight_mode);
   }
   std::size_t name_width = 0;
   if (vehicles.size() > 1) {

@@ -51,6 +51,10 @@ Builds go to `build/<preset>/`. Debug builds enable the Vulkan validation layers
 ./build/release/multirotor-sim --unpaced --duration 10 &
 ./build/release/multirotor-sim-pilot --demo
 
+# Acro: the sticks set rates and thrust; --demo then flies a flip
+./build/release/multirotor-sim --viewer &
+./build/release/multirotor-sim-pilot --mode rate
+
 # Record a video of the demo flight, rendered offscreen
 ./build/release/multirotor-sim-record --duration 10 --output flight.webm &
 ./build/release/multirotor-sim-pilot --demo
@@ -80,6 +84,7 @@ All programs take the same options; `--help` lists them. The main ones:
 | `--unpaced` | Simulator: run as fast as the flight controllers allow |
 | `--duration S` | Simulator: exit after S simulated seconds; recorder: the length of the video |
 | `--viewer` | Simulator: open a viewer |
+| `--mode MODE` | Pilot: what the sticks set, `angle` (angles, self-leveling) or `rate` (rates and thrust, for acro) (default: `angle`) |
 | `--demo` | Pilot: fly the demo flight instead of the sticks |
 | `--joystick-device PATH` | Pilot: the joystick to fly with, as an evdev device (default: the first in `/dev/input/by-id`) |
 | `--channel-order ORDER` | Pilot: which sticks the joystick's first four axes are, such as `AETR` (default: `TAER`) |
@@ -108,6 +113,17 @@ plugged in later is found within a second; once unplugged, the keys fly again,
 until it is back and its throttle is down again. As with the keys, the throttle stick sets the climb rate, so centered it holds the
 altitude. Reverse a stick on the transmitter if it flies the wrong way. Started
 before the simulator, it waits for it, and it exits when the simulator does.
+
+With `--mode rate`, for acro, the roll, pitch and yaw sticks, or keys, set how
+fast the vehicle turns about its own axes, up to a full turn a second in roll and
+pitch, and centered they hold its attitude rather than level it. The throttle
+sets the thrust: centered, the thrust that hovers when level; all the way down,
+none. Nothing holds the altitude, so the throttle has to. The motors stay off
+until the throttle has been all the way down, which arms them, as with the **S**
+key or a transmitter's throttle at rest; from then on they run wherever the
+vehicle is, as in a real acro flight controller, until a reset disarms them. In
+angle mode, instead, the motors stay off on the ground until the throttle is above
+center.
 
 `multirotor-sim` runs until interrupted, for `--duration` simulated seconds, or
 with `--viewer` until the viewer is closed. `multirotor-sim-viewer` attaches to the
