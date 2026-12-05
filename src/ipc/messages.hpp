@@ -67,10 +67,19 @@ struct Scene {
   std::vector<runtime::Obstacle> obstacles;
 };
 
-// The largest message either end sends: a full path, the most vehicles or
-// obstacles, or a scene with both.
+// A SIM_CTL_SPAWN_VEHICLE request.
+struct SpawnRequest {
+  std::string name;
+  Vec3 position;
+  double yaw = 0.0;      // rad clockwise from north.
+  std::string vehicle;   // The vehicle file's XML.
+};
+
+// The largest message either end sends: a full path, the largest vehicle file, the
+// most vehicles or obstacles, or a scene with both.
 inline constexpr std::size_t max_message_size =
     std::max({sizeof(sim_viz_path) + SIM_VIZ_MAX_PATH_POINTS * sizeof(Float3),
+              sizeof(sim_ctl_spawn_vehicle) + SIM_MAX_VEHICLE_FILE_SIZE,
               sizeof(sim_view_vehicles) + SIM_MAX_VEHICLES * sizeof(sim_view_vehicle),
               sizeof(sim_view_obstacles) + SIM_MAX_OBSTACLES * sizeof(sim_obstacle),
               sizeof(sim_view_scene) + SIM_MAX_VEHICLES * sizeof(sim_view_scene_vehicle) +
@@ -101,6 +110,11 @@ void write_name(std::string_view name, char (&to)[SIM_NAME_SIZE]);
 // A SIM_VIZ_MARKER or SIM_VIZ_PATH message.
 [[nodiscard]] VizDrawing decode_drawing(std::span<const std::byte> message);
 [[nodiscard]] std::vector<std::byte> encode_drawing(std::uint32_t id, const VizDrawing& drawing);
+
+// SIM_CTL_SPAWN_VEHICLE. Encoding throws std::invalid_argument for a vehicle file
+// that is too large; decoding doesn't check the values.
+[[nodiscard]] std::vector<std::byte> encode_spawn(std::uint32_t request_id, const SpawnRequest& request);
+[[nodiscard]] SpawnRequest decode_spawn(std::span<const std::byte> message);
 
 // SIM_VIEW_VEHICLES. Only what a viewer needs survives the trip: names, controller
 // kinds, and the rotors' layout and propeller size.

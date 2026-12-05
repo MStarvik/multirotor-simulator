@@ -29,8 +29,9 @@ struct PropulsionParams {
   double propeller_radius = 0.12;      // m
 };
 
-// The vehicle's shape, which it is drawn with and collides with: a box for the
-// central body, an arm out to each rotor, and a propeller disc above each rotor.
+// The proportions of a generated frame: a box for the central body, an arm out to
+// each rotor, and a propeller disc above each rotor. Viewers draw every vehicle with
+// these, until vehicles carry visual meshes.
 struct FrameGeometry {
   Vec3 hub_half_extents{0.07, 0.045, 0.025};  // Central body, along body x, y, z, m.
   double arm_half_width = 0.008;              // m
@@ -42,15 +43,29 @@ struct Rotor {
   double spin;    // +1 if it turns clockwise seen from above, -1 if counter-clockwise.
 };
 
-// Everything the simulation needs to know about a vehicle. Generated from a few
-// parameters for now; a model loader (e.g. for URDF) could produce one later.
+enum class ShapeKind { box, cylinder };
+
+// A part of the shape the vehicle collides with.
+struct CollisionShape {
+  ShapeKind kind = ShapeKind::box;
+  Vec3 position{};  // Its center, body frame, m.
+  Quat rotation{};  // Into the body frame. A cylinder's axis is along z before it.
+  Vec3 size{};      // Box: its extents along x, y and z. Cylinder: diameter, unused, height. m.
+};
+
+// Everything the simulation needs to know about a vehicle, as a vehicle file
+// describes it.
 struct MultirotorModel {
   BodyParams body;
   PropulsionParams propulsion;
   SensorParams sensors;
-  FrameGeometry geometry;
+  FrameGeometry geometry;  // Only for drawing it.
   std::vector<Rotor> rotors;
+  std::vector<CollisionShape> collision;
 };
+
+// Throws std::invalid_argument, saying why, for a model the simulation can't use.
+void validate(const MultirotorModel& model);
 
 // A flat frame with identical rotors evenly spaced on a circle.
 struct SymmetricFrame {
@@ -64,7 +79,8 @@ struct SymmetricFrame {
 };
 
 // Rotor 0 sits just right of the nose (the "X" layout for a quadrotor). The rest
-// follow clockwise seen from above, alternating spin direction.
+// follow clockwise seen from above, alternating spin direction. It collides with the
+// shape of its geometry.
 MultirotorModel make_multirotor(const SymmetricFrame& frame);
 
 }  // namespace sim

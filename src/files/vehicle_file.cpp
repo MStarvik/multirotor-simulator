@@ -1,0 +1,241 @@
+#include "files/vehicle_file.hpp"
+
+#include <format>
+#include <fstream>
+#include <iterator>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+
+namespace sim::files {
+namespace {
+
+using xml::Attributes;
+using xml::format_number;
+using xml::format_vec3;
+
+void read_body(Attributes attributes, BodyParams& body) {
+  body.mass = attributes.required_number("mass");
+  body.inertia = attributes.required_vec3("inertia");
+  body.linear_drag = attributes.number("linear_drag").value_or(0.0);
+  body.angular_drag = attributes.number("angular_drag").value_or(0.0);
+  attributes.finish();
+}
+
+void read_propulsion(Attributes attributes, PropulsionParams& propulsion) {
+  propulsion.thrust_coefficient = attributes.required_number("thrust_coefficient");
+  propulsion.torque_coefficient = attributes.required_number("torque_coefficient");
+  propulsion.max_rotor_speed = attributes.required_number("max_rotor_speed");
+  propulsion.motor_time_constant = attributes.required_number("motor_time_constant");
+  propulsion.propeller_radius = attributes.required_number("propeller_radius");
+  attributes.finish();
+}
+
+Rotor read_rotor(Attributes attributes) {
+  Rotor rotor{.position = attributes.required_vec3("position"), .spin = 0.0};
+  const std::string_view spin = attributes.required_text("spin");
+  if (spin == "cw") {
+    rotor.spin = 1.0;
+  } else if (spin == "ccw") {
+    rotor.spin = -1.0;
+  } else {
+    attributes.fail("spin must be cw or ccw (seen from above)");
+  }
+  attributes.finish();
+  return rotor;
+}
+
+CollisionShape read_shape(const xml::Document& document, pugi::xml_node node) {
+  Attributes attributes{document, node};
+  CollisionShape shape{
+      .kind = ShapeKind::box,
+      .position = attributes.vec3("position").value_or(Vec3{}),
+      .rotation = attributes.rotation("rpy"),
+      .size = {},
+  };
+  const std::string_view name = node.name();
+  if (name == "box") {
+    shape.size = attributes.required_vec3("size");
+  } else if (name == "cylinder") {
+    shape.kind = ShapeKind::cylinder;
+    shape.size = {attributes.required_number("diameter"), 0.0, attributes.required_number("height")};
+  } else {
+    document.fail(node, "a collision shape must be a <box> or a <cylinder>");
+  }
+  attributes.finish();
+  return shape;
+}
+
+// Returns the sensor's type.
+std::string read_sensor(Attributes attributes, SensorParams& sensors, std::set<std::string>& names) {
+  if (const auto name = attributes.text("name")) {
+    if (!names.emplace(*name).second) {
+      attributes.fail(std::format("there are two sensors named '{}'", *name));
+    }
+  }
+  const std::string type{attributes.required_text("type")};
+  if (type == "imu") {
+    ImuParams& imu = sensors.imu;
+    imu.accel_noise_density = attributes.number("accel_noise_density").value_or(0.0);
+    imu.accel_bias_random_walk = attributes.number("accel_bias_random_walk").value_or(0.0);
+    imu.gyro_noise_density = attributes.number("gyro_noise_density").value_or(0.0);
+    imu.gyro_bias_random_walk = attributes.number("gyro_bias_random_walk").value_or(0.0);
+  } else if (type == "barometer") {
+    BarometerParams& barometer = sensors.barometer;
+    barometer.rate = attributes.required_number("rate");
+    barometer.noise_stddev = attributes.number("noise_stddev").value_or(0.0);
+    barometer.drift_random_walk = attributes.number("drift_random_walk").value_or(0.0);
+    barometer.ground_altitude = attributes.number("ground_altitude").value_or(0.0);
+  } else {
+    attributes.fail(std::format("there is no sensor type '{}'; there are imu and barometer", type));
+  }
+  attributes.finish();
+  return type;
+}
+
+}  // namespace
+
+namespace detail {
+
+MultirotorModel read_vehicle(const xml::Document& document, pugi::xml_node node) {
+  MultirotorModel model;
+  int bodies = 0;
+  int propulsions = 0;
+  int collisions = 0;
+  int imus = 0;
+  int barometers = 0;
+  std::set<std::string> sensor_names;
+  for (const pugi::xml_node child : document.children(node)) {
+    const std::string_view name = child.name();
+    if (name == "body") {
+      ++bodies;
+      read_body({document, child}, model.body);
+    } else if (name == "propulsion") {
+      ++propulsions;
+      read_propulsion({document, child}, model.propulsion);
+    } else if (name == "rotor") {
+      model.rotors.push_back(read_rotor({document, child}));
+    } else if (name == "collision") {
+      ++collisions;
+      Attributes{document, child}.finish();
+      for (const pugi::xml_node shape : document.children(child)) {
+        model.collision.push_back(read_shape(document, shape));
+      }
+    } else if (name == "sensor") {
+      const std::string type = read_sensor({document, child}, model.sensors, sensor_names);
+      ++(type == "imu" ? imus : barometers);
+    } else {
+      document.fail(child, std::format("a <{}> has no <{}>", node.name(), name));
+    }
+  }
+
+  const auto exactly_one = [&](int count, std::string_view what) {
+    if (count != 1) {
+      document.fail(node, std::format("needs exactly one {}, not {}", what, count));
+    }
+  };
+  exactly_one(bodies, "<body>");
+  exactly_one(propulsions, "<propulsion>");
+  exactly_one(collisions, "<collision>");
+  exactly_one(imus, "imu <sensor>");
+  exactly_one(barometers, "barometer <sensor>");
+  try {
+    validate(model);
+  } catch (const std::invalid_argument& error) {
+    document.fail(node, error.what());
+  }
+  return model;
+}
+
+}  // namespace detail
+
+MultirotorModel parse_vehicle(std::string_view text) {
+  const xml::Document document{text, "vehicle"};
+  Attributes{document, document.root()}.finish();
+  return detail::read_vehicle(document, document.root());
+}
+
+std::string read_file(const std::filesystem::path& path) {
+  std::ifstream file{path, std::ios::binary};
+  if (!file) {
+    throw std::runtime_error{std::format("could not open {}", path.native())};
+  }
+  std::ostringstream contents;
+  contents << file.rdbuf();
+  if (file.bad()) {
+    throw std::runtime_error{std::format("could not read {}", path.native())};
+  }
+  return std::move(contents).str();
+}
+
+MultirotorModel load_vehicle(const std::filesystem::path& path) {
+  const std::string text = read_file(path);
+  try {
+    return parse_vehicle(text);
+  } catch (const std::invalid_argument& error) {
+    throw std::invalid_argument{std::format("{}: {}", path.native(), error.what())};
+  }
+}
+
+std::string write_vehicle(const MultirotorModel& model) {
+  std::string out;
+  auto line = std::back_inserter(out);
+  std::format_to(line, "<vehicle xmlns=\"{}\">\n", xml::core_namespace);
+
+  const BodyParams& body = model.body;
+  std::format_to(line, "  <body mass=\"{}\" inertia=\"{}\" linear_drag=\"{}\" angular_drag=\"{}\"/>\n",
+                 format_number(body.mass), format_vec3(body.inertia), format_number(body.linear_drag),
+                 format_number(body.angular_drag));
+
+  const PropulsionParams& propulsion = model.propulsion;
+  std::format_to(line,
+                 "  <propulsion thrust_coefficient=\"{}\" torque_coefficient=\"{}\" max_rotor_speed=\"{}\"\n"
+                 "              motor_time_constant=\"{}\" propeller_radius=\"{}\"/>\n",
+                 format_number(propulsion.thrust_coefficient), format_number(propulsion.torque_coefficient),
+                 format_number(propulsion.max_rotor_speed), format_number(propulsion.motor_time_constant),
+                 format_number(propulsion.propeller_radius));
+
+  for (const Rotor& rotor : model.rotors) {
+    std::format_to(line, "  <rotor position=\"{}\" spin=\"{}\"/>\n", format_vec3(rotor.position),
+                   rotor.spin > 0.0 ? "cw" : "ccw");
+  }
+
+  out += "  <collision>\n";
+  for (const CollisionShape& shape : model.collision) {
+    const Euler angles = to_euler(shape.rotation);
+    const Vec3 rpy{angles.roll, angles.pitch, angles.yaw};
+    const std::string placement =
+        rpy.x == 0.0 && rpy.y == 0.0 && rpy.z == 0.0
+            ? std::format("position=\"{}\"", format_vec3(shape.position))
+            : std::format("position=\"{}\" rpy=\"{}\"", format_vec3(shape.position), format_vec3(rpy));
+    switch (shape.kind) {
+      case ShapeKind::box:
+        std::format_to(line, "    <box {} size=\"{}\"/>\n", placement, format_vec3(shape.size));
+        break;
+      case ShapeKind::cylinder:
+        std::format_to(line, "    <cylinder {} diameter=\"{}\" height=\"{}\"/>\n", placement,
+                       format_number(shape.size.x), format_number(shape.size.z));
+        break;
+    }
+  }
+  out += "  </collision>\n";
+
+  const ImuParams& imu = model.sensors.imu;
+  std::format_to(line,
+                 "  <sensor type=\"imu\" name=\"imu\" accel_noise_density=\"{}\" accel_bias_random_walk=\"{}\"\n"
+                 "          gyro_noise_density=\"{}\" gyro_bias_random_walk=\"{}\"/>\n",
+                 format_number(imu.accel_noise_density), format_number(imu.accel_bias_random_walk),
+                 format_number(imu.gyro_noise_density), format_number(imu.gyro_bias_random_walk));
+  const BarometerParams& barometer = model.sensors.barometer;
+  std::format_to(line,
+                 "  <sensor type=\"barometer\" name=\"barometer\" rate=\"{}\" noise_stddev=\"{}\" "
+                 "drift_random_walk=\"{}\"\n"
+                 "          ground_altitude=\"{}\"/>\n",
+                 format_number(barometer.rate), format_number(barometer.noise_stddev),
+                 format_number(barometer.drift_random_walk), format_number(barometer.ground_altitude));
+  out += "</vehicle>\n";
+  return out;
+}
+
+}  // namespace sim::files

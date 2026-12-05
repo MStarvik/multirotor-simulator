@@ -1,0 +1,8 @@
+<!-- Three quadrotors in a row heading east, each waiting for its own flight
+     controller, such as multirotor-sim-pilot --vehicle drone0 --vehicle drone1
+     --vehicle drone2. -->
+<scene xmlns="urn:multirotor-sim:1">
+  <vehicle name="drone0" file="../vehicles/quadrotor.xml" position="0 0 0"/>
+  <vehicle name="drone1" file="../vehicles/quadrotor.xml" position="0 2.2 0"/>
+  <vehicle name="drone2" file="../vehicles/quadrotor.xml" position="0 4.4 0"/>
+</scene>

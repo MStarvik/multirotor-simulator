@@ -31,9 +31,8 @@ namespace sim::ipc {
 // the state of the vehicles.
 class SimServer {
  public:
-  // The runner must outlive the server, and not be running yet. Spawned vehicles
-  // take what they don't specify from the default frame.
-  SimServer(std::filesystem::path socket_path, runtime::SimRunner& runner, const SymmetricFrame& default_frame);
+  // The runner must outlive the server, and not be running yet.
+  SimServer(std::filesystem::path socket_path, runtime::SimRunner& runner);
   ~SimServer();
 
   SimServer(const SimServer&) = delete;
@@ -68,8 +67,6 @@ class SimServer {
   // Applies the command, then answers the request if it asked for an answer.
   void submit(const Client& client, std::uint32_t request_id, runtime::Command command);
   void answer(const Client& client, std::uint32_t request_id, runtime::Status status, std::string_view message);
-  // Throws std::invalid_argument for an invalid request.
-  [[nodiscard]] runtime::VehicleSpec spawn_spec(const ::sim_ctl_spawn_vehicle& request) const;
   void send_replies();
   // Sends a subscriber what changed since it was last sent, while its socket has room.
   void update(Client& client, const runtime::Snapshot& snapshot);
@@ -85,7 +82,6 @@ class SimServer {
   ListeningSocket listener_;
   runtime::SimRunner& runner_;
   runtime::TripleBuffer<runtime::Snapshot>& snapshots_;
-  SymmetricFrame default_frame_;
   // Shared with the runner's completions, which may outlive the server.
   std::shared_ptr<ReplyQueue> replies_;
 

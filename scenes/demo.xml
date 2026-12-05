@@ -1,0 +1,4 @@
+<!-- One quadrotor at the origin, which multirotor-sim-pilot flies by default. -->
+<scene xmlns="urn:multirotor-sim:1">
+  <vehicle name="drone0" file="../vehicles/quadrotor.xml"/>
+</scene>

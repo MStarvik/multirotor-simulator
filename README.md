@@ -27,7 +27,8 @@ Wayland (`wayland-client`, `wayland-scanner`, `wayland-protocols`) and
 `xkbcommon`. The viewer needs a Wayland compositor and a Vulkan 1.4 GPU. Recording
 video needs a Vulkan 1.4 GPU and `ffmpeg` with VP9 (libvpx) or AV1 (SVT-AV1), but no
 display. The first configure downloads [Jolt Physics](https://github.com/jrouwe/JoltPhysics),
-which moves the vehicles and resolves their contacts.
+which moves the vehicles and resolves their contacts, and
+[pugixml](https://github.com/zeux/pugixml), which reads vehicle and scene files.
 
 ```sh
 cmake --preset release            # or: debug, debug-clang
@@ -41,15 +42,15 @@ Builds go to `build/<preset>/`. Debug builds enable the Vulkan validation layers
 
 ```sh
 # Simulator with a viewer, flown from the keyboard by the pilot
-./build/release/multirotor-sim --viewer &
+./build/release/multirotor-sim --scene scenes/demo.xml --viewer &
 ./build/release/multirotor-sim-pilot
 
 # Simulator alone, and a viewer attached later, chasing the vehicle
-./build/release/multirotor-sim &
+./build/release/multirotor-sim --scene scenes/demo.xml &
 ./build/release/multirotor-sim-viewer --camera chase
 
 # The demo flight, unpaced, printing the state every simulated second
-./build/release/multirotor-sim --unpaced --duration 10 &
+./build/release/multirotor-sim --scene scenes/demo.xml --unpaced --duration 10 &
 ./build/release/multirotor-sim-pilot --demo
 
 # Acro: the sticks set rates and thrust; --demo then flies a flip
@@ -57,15 +58,16 @@ Builds go to `build/<preset>/`. Debug builds enable the Vulkan validation layers
 ./build/release/multirotor-sim-pilot --mode rate
 
 # Record a video of the demo flight, rendered offscreen
-./build/release/multirotor-sim-record --duration 10 --output flight.webm &
+./build/release/multirotor-sim-record --scene scenes/demo.xml --duration 10 --output flight.webm &
 ./build/release/multirotor-sim-pilot --demo
 
 # Three vehicles, each waiting for its own flight controller
-./build/release/multirotor-sim --vehicle alpha --vehicle bravo --vehicle charlie
+./build/release/multirotor-sim --scene scenes/three-vehicles.xml
 
 # Control a running simulator: add or remove vehicles and obstacles, pause, change speed
 ./build/release/multirotor-sim-ctl status
 ./build/release/multirotor-sim-ctl spawn delta --at 0,6 --rotors 6
+./build/release/multirotor-sim-ctl spawn echo --at 0,9 --file vehicles/octorotor.xml
 ./build/release/multirotor-sim-ctl remove delta
 ./build/release/multirotor-sim-ctl obstacle wall box --at 5,0 --size 0.3,6,3
 ./build/release/multirotor-sim-ctl obstacle pole cylinder --at 3,3 --size 0.4,0,4
@@ -76,8 +78,8 @@ All programs take the same options; `--help` lists them. The main ones:
 
 | Option | Meaning |
 |---|---|
-| `--vehicle NAME`, `--vehicles N` | Add a named vehicle (repeatable), or N vehicles named `drone0` to `drone<N−1>` (default: one vehicle, `drone0`) |
-| `--rotors N`, `--arm-length M`, `--mass KG` | The vehicles, generated as a symmetric frame (default: 1 kg quadrotor) |
+| `--scene FILE` | Simulator and recorder: start with the vehicles and obstacles in this [scene file](docs/files.md) (default: none) |
+| `--vehicle NAME` | Pilot and example client: the vehicle to fly; the pilot takes several (default: `drone0`) |
 | `--instance NAME` | Names this simulator, so that several can run at once (default: `default`) |
 | `--socket-dir DIR` | Where the sockets are created (default: `$XDG_RUNTIME_DIR/multirotor-sim/<instance>`) |
 | `--seed N` | Sensor noise seed; equal seeds and inputs give identical runs |
@@ -133,10 +135,12 @@ waits for one.
 
 ### Several vehicles and simulators
 
-Vehicles start on the ground in a row heading east from the origin, a couple of
-meters apart, and more can be added and removed while the simulator runs, with
-`multirotor-sim-ctl` or any client of the simulator socket. They collide with the
-ground, with obstacles and with each other. Each waits for its own flight
+A simulator starts with the vehicles and obstacles of its `--scene`, or with none,
+and more can be added and removed while it runs, with `multirotor-sim-ctl` or any
+client of the simulator socket. Vehicles and scenes are XML files, described in
+[docs/files.md](docs/files.md); `vehicles/` and `scenes/` have examples, and
+`multirotor-sim-make-vehicle` writes a vehicle file for any symmetric frame.
+Vehicles collide with the ground, with obstacles and with each other. Each waits for its own flight
 controller, so the simulation doesn't start until every one has connected, and
 with `--unpaced`, a simulator without vehicles waits for one.
 
@@ -147,7 +151,7 @@ $XDG_RUNTIME_DIR/multirotor-sim/
 ├── default/
 │   ├── sim.sock          drawings and control, for the whole simulation
 │   └── vehicles/
-│       └── 0.sock        SITL, one per vehicle
+│       └── drone0.sock   SITL, one per vehicle
 └── swarm-test/           a second simulator, started with --instance swarm-test
     ├── sim.sock
     └── vehicles/
@@ -161,15 +165,16 @@ same instance name fails to start; give each its own `--instance`.
 
 `examples/sitl_client.c` is a complete SITL flight controller in C. It flies a
 circle from where its vehicle starts and draws its setpoint, plan and trail. It
-takes `--instance`, `--socket-dir` and `--vehicle` like the simulator:
+takes `--instance`, `--socket-dir` and `--vehicle` like the pilot:
 
 ```sh
-./build/release/multirotor-sim &
+./build/release/multirotor-sim --scene scenes/demo.xml &
 ./build/release/sitl-example-client
 
-./build/release/multirotor-sim --instance pair --vehicles 2 &
-./build/release/sitl-example-client --instance pair --vehicle drone0 &
-./build/release/sitl-example-client --instance pair --vehicle drone1
+./build/release/multirotor-sim --instance trio --scene scenes/three-vehicles.xml &
+./build/release/sitl-example-client --instance trio --vehicle drone0 &
+./build/release/sitl-example-client --instance trio --vehicle drone1 &
+./build/release/sitl-example-client --instance trio --vehicle drone2
 ```
 
 ### Recording video
@@ -186,7 +191,7 @@ shown, such as in this README. The animation above was made with:
 
 ```sh
 ./build/release/sitl-example-client &
-./build/release/multirotor-sim-record --duration 17 --msaa 8 --camera-distance 7 \
+./build/release/multirotor-sim-record --scene scenes/demo.xml --duration 17 --msaa 8 --camera-distance 7 \
     --output docs/media/circle.avif
 ```
 
@@ -227,11 +232,13 @@ somewhere other than `$XDG_RUNTIME_DIR/multirotor-sim`.
 | `src/runtime` | Runs the simulation against a clock (real time, or unpaced) and publishes snapshots |
 | `src/control` | The attitude controller that `multirotor-sim-pilot` flies with |
 | `src/ipc` | The SITL and simulator sockets, and the directory that holds them |
-| `src/app` | Sets up the vehicles and their flight controllers from the options, for all programs |
+| `src/files` | Vehicle and scene files |
+| `src/app` | Sets up the simulation, its scene and its flight controllers from the options, for all programs |
 | `src/scene` | What is drawn for a snapshot, shared by the viewer and the recorder |
 | `src/platform`, `src/render` | Wayland window; Vulkan rendering to a window or offscreen |
 | `src/mcp` | The MCP server's JSON-RPC, tools and connections to the simulators |
-| `src/simulator`, `src/viewer`, `src/pilot`, `src/recorder`, `src/ctl` | The programs |
+| `src/simulator`, `src/viewer`, `src/pilot`, `src/recorder`, `src/ctl`, `src/make_vehicle` | The programs |
+| `vehicles`, `scenes` | Example vehicle and scene files |
 | `protocol/multirotor_sim` | C headers defining both socket protocols, for clients to include |
 | `examples`, `tests` | Example SITL client; tests run by `ctest` |
 | `eval` | `mcp_eval.py`, which measures how well a local model served by Ollama uses the MCP server's tools |
@@ -254,3 +261,9 @@ directory, with their wire formats defined as C headers in `protocol/multirotor_
 - [Simulator protocol](docs/sim-protocol.md) (`sim.sock`): markers and paths, such
   as setpoints and planned trajectories, drawn in the viewer by any process; and
   requests that control the simulation, such as pausing it.
+
+## Design
+
+[docs/design.md](docs/design.md) describes where the simulator is heading: visual
+meshes shared with viewers, poses shared through shared memory, and sensors as
+modules.

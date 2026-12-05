@@ -1,0 +1,7 @@
+<!-- The demo vehicle among a few obstacles, clear of the demo flight's path north. -->
+<scene xmlns="urn:multirotor-sim:1">
+  <vehicle name="drone0" file="../vehicles/quadrotor.xml"/>
+  <obstacle name="wall" shape="box" position="4 -3 0" size="6 0.3 2" color="0.8 0.45 0.2"/>
+  <obstacle name="pole" shape="cylinder" position="3 2.5 0" diameter="0.4" height="4" color="0.8 0.2 0.2"/>
+  <obstacle name="crate" shape="box" position="-2 1.5 0" size="1 1 1" yaw="0.4"/>
+</scene>

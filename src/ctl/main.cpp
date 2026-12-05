@@ -21,9 +21,11 @@
 
 #include <multirotor_sim/sim.h>
 
+#include "files/vehicle_file.hpp"
 #include "ipc/messages.hpp"
 #include "ipc/unix_socket.hpp"
 #include "runtime/options.hpp"
+#include "sim/multirotor.hpp"
 
 // Sends one request to a running simulator over its simulator socket, and reports
 // the answer. Exits with failure if the simulator refuses it.
@@ -42,12 +44,15 @@ Commands:
   resume                resume it
   reset                 put every vehicle back where it started
   speed FACTOR          run at FACTOR times real time
-  spawn NAME [options]  add a vehicle, with the simulator's frame unless given;
-                        it waits for a flight controller on vehicles/NAME.sock:
+  spawn NAME [options]  add a vehicle, from a vehicle file or generated as a
+                        symmetric frame (default: a 1 kg quadrotor); it waits
+                        for a flight controller on vehicles/NAME.sock:
       --at N,E[,D]        where it starts, m (default: 0,0,0; D is down, so <= 0,
                           and a vehicle too low to fit is put on the ground)
       --yaw DEGREES       heading, clockwise from north (default: 0)
+      --file FILE         the vehicle file
       --rotors N, --arm-length M, --mass KG
+                          the frame, as multirotor-sim-make-vehicle takes them
   remove NAME           remove a vehicle
   obstacle NAME box|cylinder [options]
                         add an obstacle, or move or change the one with that
@@ -105,10 +110,13 @@ sim_header header(std::uint32_t type) {
 }
 
 // The spawn command's arguments after the name.
-sim_ctl_spawn_vehicle parse_spawn(std::string_view name, std::span<char* const> args) {
-  sim_ctl_spawn_vehicle request{};
-  request.header = header(SIM_CTL_SPAWN_VEHICLE);
-  copy_name(name, request.name);
+std::vector<std::byte> make_spawn(std::string_view name, std::span<char* const> args) {
+  sim::ipc::SpawnRequest request{.name = std::string{name}, .position = {}, .yaw = 0.0, .vehicle = {}};
+  char unused[SIM_NAME_SIZE];
+  copy_name(name, unused);  // Checks the length.
+  sim::SymmetricFrame frame;
+  bool frame_given = false;
+  std::filesystem::path file;
   for (std::size_t i = 0; i < args.size(); ++i) {
     const std::string_view option = args[i];
     const auto value = [&] {
@@ -119,20 +127,29 @@ sim_ctl_spawn_vehicle parse_spawn(std::string_view name, std::span<char* const> 
     };
     if (option == "--at") {
       const auto position = parse_list(option, value(), 2, 3);
-      std::ranges::copy(position, request.position);
+      request.position = {position[0], position[1], position.size() > 2 ? position[2] : 0.0};
     } else if (option == "--yaw") {
       request.yaw = parse_number(option, value()) * std::numbers::pi / 180.0;
+    } else if (option == "--file") {
+      file = value();
     } else if (option == "--rotors") {
-      request.rotor_count = static_cast<std::uint32_t>(parse_number(option, value()));
+      frame.rotor_count = static_cast<int>(parse_number(option, value()));
+      frame_given = true;
     } else if (option == "--arm-length") {
-      request.arm_length = parse_number(option, value());
+      frame.arm_length = parse_number(option, value());
+      frame_given = true;
     } else if (option == "--mass") {
-      request.mass = parse_number(option, value());
+      frame.body.mass = parse_number(option, value());
+      frame_given = true;
     } else {
       throw std::invalid_argument{std::format("unknown spawn option '{}'", option)};
     }
   }
-  return request;
+  if (!file.empty() && frame_given) {
+    throw std::invalid_argument{"give either --file or the frame, not both"};
+  }
+  request.vehicle = file.empty() ? sim::files::write_vehicle(sim::make_multirotor(frame)) : sim::files::read_file(file);
+  return sim::ipc::encode_spawn(1, request);
 }
 
 // The obstacle command's arguments after the name.
@@ -214,7 +231,7 @@ std::vector<std::byte> make_request(std::string_view command, std::span<char* co
     return bytes(sim_ctl_set_speed{.header = header(SIM_CTL_SET_SPEED), .speed = parse_number("speed", argument(0))});
   }
   if (command == "spawn") {
-    return bytes(parse_spawn(argument(0), args.subspan(1)));
+    return make_spawn(argument(0), args.subspan(1));
   }
   if (command == "remove") {
     no_more(1);

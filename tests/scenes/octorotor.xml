@@ -1,0 +1,3 @@
+<scene xmlns="urn:multirotor-sim:1">
+  <vehicle name="drone0" file="../../vehicles/octorotor.xml"/>
+</scene>

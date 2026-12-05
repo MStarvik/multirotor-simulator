@@ -37,14 +37,13 @@ int record(const runtime::Options& options) {
     throw std::invalid_argument{"--output is required (see --help)"};
   }
 
+  files::SceneFile scene_file = app::read_scene(options);
   const ipc::SocketDirectory sockets{options.socket_directory};
   runtime::SimRunner runner = app::make_runner(options, sockets, runtime::AsFastAsPossible{});
-  const ipc::SimServer server{sockets.sim_socket(), runner, options.frame};
+  const ipc::SimServer server{sockets.sim_socket(), runner};
   // After the simulator socket, so that a flight controller that is already
   // waiting finds it as soon as its SITL socket accepts it.
-  for (runtime::VehicleSpec& vehicle : app::initial_vehicles(options)) {
-    runner.add_vehicle(std::move(vehicle));
-  }
+  app::add_scene(std::move(scene_file), runner);
 
   scene::SceneView scene{
       {.mode = options.camera, .distance = options.camera_distance, .position = options.camera_position}};

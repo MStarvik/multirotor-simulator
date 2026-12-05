@@ -15,6 +15,7 @@
 #include <print>
 #include <source_location>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <thread>
 #include <vector>
@@ -24,6 +25,7 @@
 
 #include <multirotor_sim/sim.h>
 
+#include "files/vehicle_file.hpp"
 #include "ipc/messages.hpp"
 #include "ipc/sim_client.hpp"
 #include "ipc/sim_server.hpp"
@@ -258,6 +260,42 @@ void test_scene(const std::filesystem::path& socket) {
   }
 }
 
+// Vehicles are spawned from vehicle files, which the server checks before the
+// simulation sees them.
+void test_spawn(const std::filesystem::path& socket) {
+  const UniqueFd client = connect_to(socket);
+  const auto spawn = [&](std::uint32_t id, std::string vehicle) {
+    const std::vector<std::byte> message = sim::ipc::encode_spawn(
+        id, {.name = "bravo", .position = {0.0, 3.0, 0.0}, .yaw = 0.0, .vehicle = std::move(vehicle)});
+    ::send(client.get(), message.data(), message.size(), MSG_NOSIGNAL);
+    return receive_reply(client);
+  };
+  sim::SymmetricFrame hexarotor;
+  hexarotor.rotor_count = 6;
+  check(spawn(50, sim::files::write_vehicle(sim::make_multirotor(hexarotor))).status == SIM_OK,
+        "a vehicle is spawned from a vehicle file");
+  const std::optional<sim::ipc::Scene> scene = get_scene(client, 51);
+  const bool spawned = scene && std::ranges::any_of(scene->vehicles, [](const sim::ipc::SceneVehicle& vehicle) {
+                         return vehicle.name == "bravo" && vehicle.rotor_count == 6;
+                       });
+  check(spawned, "the spawned vehicle is the one in its file");
+
+  const sim_ctl_reply refused = spawn(52, R"(<vehicle xmlns="urn:multirotor-sim:1"><body/></vehicle>)");
+  check(refused.status == SIM_INVALID && std::string_view{refused.message}.contains("line 1"),
+        "an invalid vehicle file is refused, saying where");
+
+  std::vector<std::byte> truncated =
+      sim::ipc::encode_spawn(53, {.name = "charlie", .position = {}, .yaw = 0.0, .vehicle = "<vehicle/>"});
+  truncated.pop_back();
+  ::send(client.get(), truncated.data(), truncated.size(), MSG_NOSIGNAL);
+  check(receive_reply(client).status == SIM_INVALID, "a spawn request shorter than its vehicle file is refused");
+
+  sim_ctl_remove_vehicle remove{.header = header(SIM_CTL_REMOVE_VEHICLE, 54), .name = {}};
+  std::memcpy(remove.name, "bravo", 5);
+  send_message(client, remove);
+  check(receive_reply(client).status == SIM_OK, "the spawned vehicle is removed");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -270,12 +308,13 @@ int main(int argc, char** argv) {
   sim::runtime::SimRunner runner{0.001, 1, [](const auto&) { return std::make_unique<IdleController>(); },
                                  sim::runtime::AsFastAsPossible{}};
   runner.add_vehicle({.name = "alpha", .model = sim::make_multirotor({}), .initial_state = {}});
-  const sim::ipc::SimServer server{socket, runner, {}};
+  const sim::ipc::SimServer server{socket, runner};
   {
     const std::jthread simulation{[&runner](std::stop_token stop) { runner.run(stop); }};
     test_drawings(server, socket);
     test_subscriber(socket);
     test_scene(socket);
+    test_spawn(socket);
     test_requests(socket);
   }
   check(runner.latest().paused, "the simulation was paused");

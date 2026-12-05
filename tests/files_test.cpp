@@ -1,0 +1,187 @@
+// Checks of reading and writing vehicle and scene files.
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <print>
+#include <source_location>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+
+#include "files/scene_file.hpp"
+#include "files/vehicle_file.hpp"
+#include "sim/multirotor.hpp"
+
+namespace {
+
+int failures = 0;
+
+void check(bool condition, const char* what, std::source_location where = std::source_location::current()) {
+  if (!condition) {
+    std::println(stderr, "{}:{}: check failed: {}", where.file_name(), where.line(), what);
+    ++failures;
+  }
+}
+
+bool near(double a, double b) { return std::abs(a - b) <= 1e-8 * std::max(1.0, std::abs(b)); }
+bool near(const sim::Vec3& a, const sim::Vec3& b) { return sim::norm(a - b) < 1e-8; }
+
+// The error parsing `text` gives, or empty if it parses.
+template <typename Parse>
+std::string error_of(Parse parse) {
+  try {
+    parse();
+  } catch (const std::invalid_argument& error) {
+    return error.what();
+  }
+  return {};
+}
+
+std::string vehicle_error(const std::string& text) {
+  return error_of([&] { (void)sim::files::parse_vehicle(text); });
+}
+
+std::string scene_error(const std::string& text) {
+  return error_of([&] { (void)sim::files::parse_scene(text, "."); });
+}
+
+// A written vehicle file reads back as the vehicle it was written from.
+void test_round_trip() {
+  sim::SymmetricFrame frame;
+  frame.rotor_count = 6;
+  frame.arm_length = 0.3;
+  const sim::MultirotorModel model = sim::make_multirotor(frame);
+  const sim::MultirotorModel read = sim::files::parse_vehicle(sim::files::write_vehicle(model));
+  check(read.body.mass == model.body.mass && read.body.inertia.z == model.body.inertia.z &&
+            read.body.angular_drag == model.body.angular_drag,
+        "the body reads back");
+  check(read.propulsion.thrust_coefficient == model.propulsion.thrust_coefficient &&
+            read.propulsion.propeller_radius == model.propulsion.propeller_radius,
+        "the propulsion reads back");
+  check(read.rotors.size() == 6, "the rotors read back");
+  bool rotors_equal = true;
+  for (std::size_t i = 0; i < read.rotors.size(); ++i) {
+    rotors_equal = rotors_equal && near(read.rotors[i].position, model.rotors[i].position) &&
+                   read.rotors[i].spin == model.rotors[i].spin;
+  }
+  check(rotors_equal, "each rotor reads back");
+  check(read.collision.size() == model.collision.size(), "the collision shapes read back");
+  bool shapes_equal = true;
+  for (std::size_t i = 0; i < read.collision.size(); ++i) {
+    const sim::CollisionShape& a = read.collision[i];
+    const sim::CollisionShape& b = model.collision[i];
+    const sim::Vec3 x{1.0, 0.0, 0.0};
+    shapes_equal = shapes_equal && a.kind == b.kind && near(a.position, b.position) && near(a.size, b.size) &&
+                   near(sim::rotate(a.rotation, x), sim::rotate(b.rotation, x));
+  }
+  check(shapes_equal, "each collision shape reads back");
+  check(read.sensors.imu.gyro_noise_density == model.sensors.imu.gyro_noise_density &&
+            read.sensors.barometer.rate == model.sensors.barometer.rate,
+        "the sensors read back");
+}
+
+const std::string minimal_vehicle_body = R"(
+  <body mass="1" inertia="0.01 0.01 0.02"/>
+  <propulsion thrust_coefficient="5e-6" torque_coefficient="8e-8" max_rotor_speed="1000"
+              motor_time_constant="0.03" propeller_radius="0.1"/>
+  <rotor position="0.1 0.1 0" spin="cw"/>
+  <collision><box size="0.1 0.1 0.05"/></collision>
+  <sensor type="imu"/>
+  <sensor type="barometer" rate="50"/>
+)";
+
+std::string vehicle(std::string_view body) {
+  return std::string{R"(<vehicle xmlns="urn:multirotor-sim:1">)"} + std::string{body} + "</vehicle>";
+}
+
+void test_vehicle_errors() {
+  check(vehicle_error(vehicle(minimal_vehicle_body)).empty(), "a minimal vehicle is valid");
+  check(vehicle_error(R"(<vehicle>)" + minimal_vehicle_body + "</vehicle>").contains("xmlns"),
+        "a vehicle needs the namespace");
+  check(vehicle_error(vehicle(minimal_vehicle_body + "<wing/>")).contains("line 9: <wing>"),
+        "an unknown element is refused, with its line");
+  check(vehicle_error(vehicle(minimal_vehicle_body + R"(<x:wing xmlns:x="urn:other"/>)")).contains("namespace"),
+        "an element from a namespace no module provides is refused");
+  std::string typo = minimal_vehicle_body;
+  typo.replace(typo.find("mass="), 4, "mas");
+  check(vehicle_error(vehicle(typo)).contains("needs a mass"), "a missing attribute is refused");
+  check(vehicle_error(vehicle(minimal_vehicle_body + R"(<rotor position="0 0 0" spin="up"/>)")).contains("spin"),
+        "a bad spin is refused");
+  check(vehicle_error(vehicle(minimal_vehicle_body + R"(<sensor type="imu"/>)")).contains("exactly one imu"),
+        "a vehicle has one IMU");
+  check(vehicle_error(vehicle(minimal_vehicle_body + R"(<sensor type="lidar"/>)")).contains("no sensor type"),
+        "an unknown sensor type is refused");
+  std::string bad_number = minimal_vehicle_body;
+  bad_number.replace(bad_number.find("0.01 0.01 0.02"), 14, "0.01 x 0.02");
+  check(vehicle_error(vehicle(bad_number)).contains("isn't a number"), "a bad number is refused");
+  std::string heavy = minimal_vehicle_body;
+  heavy.replace(heavy.find("mass=\"1\""), 8, "mass=\"0\"");
+  check(vehicle_error(vehicle(heavy)).contains("mass and inertia must be positive"),
+        "the model is validated");
+  check(vehicle_error(vehicle(minimal_vehicle_body + "<rotor")).contains("line"),
+        "malformed XML is refused with its line");
+}
+
+void test_scene(const std::filesystem::path& directory) {
+  std::filesystem::create_directories(directory);
+  std::ofstream{directory / "quad.xml"} << sim::files::write_vehicle(sim::make_multirotor({}));
+  std::ofstream{directory / "scene.xml"} << R"(<scene xmlns="urn:multirotor-sim:1">
+  <vehicle name="alpha" file="quad.xml" position="1 2 -3" yaw="1.5"/>
+  <vehicle name="bravo">)" + minimal_vehicle_body + R"(</vehicle>
+  <obstacle name="wall" shape="box" position="5 0 0" size="0.3 6 3" yaw="0.1" color="1 0.5 0"/>
+  <obstacle name="pole" shape="cylinder" position="3 3 0" diameter="0.4" height="4"/>
+</scene>)";
+  const sim::files::SceneFile scene = sim::files::load_scene(directory / "scene.xml");
+  std::filesystem::remove(directory / "quad.xml");
+  std::filesystem::remove(directory / "scene.xml");
+
+  check(scene.vehicles.size() == 2 && scene.vehicles[0].name == "alpha" && scene.vehicles[1].name == "bravo",
+        "the scene has its vehicles");
+  check(near(scene.vehicles[0].initial_state.position, {1.0, 2.0, -3.0}) &&
+            near(sim::to_euler(scene.vehicles[0].initial_state.attitude).yaw, 1.5),
+        "a vehicle starts where the scene puts it");
+  check(scene.vehicles[0].model.rotors.size() == 4, "a vehicle from a file");
+  check(scene.vehicles[1].model.rotors.size() == 1, "a vehicle given inline");
+  check(scene.obstacles.size() == 2 && scene.obstacles[0].size.y == 6.0 && scene.obstacles[0].color[1] == 0.5f &&
+            scene.obstacles[1].shape == sim::runtime::ObstacleShape::cylinder && scene.obstacles[1].size.x == 0.4,
+        "the scene has its obstacles");
+
+  const auto scene_with = [](std::string_view body) {
+    return std::string{R"(<scene xmlns="urn:multirotor-sim:1">)"} + std::string{body} + "</scene>";
+  };
+  check(scene_error(scene_with(R"(<obstacle name="a" shape="box" size="1 1 1"/><obstacle name="a" shape="box" size="1 1 1"/>)"))
+            .contains("two obstacles named 'a'"),
+        "obstacle names are unique");
+  check(scene_error(scene_with(R"(<obstacle name="a" shape="cone" size="1 1 1"/>)")).contains("box or cylinder"),
+        "an obstacle's shape is a box or a cylinder");
+  check(scene_error(scene_with(R"(<obstacle name="a/b" shape="box" size="1 1 1"/>)")).contains("invalid name"),
+        "names are valid");
+  check(scene_error(scene_with(R"(<vehicle name="a" position="0 0 1">)" + minimal_vehicle_body + "</vehicle>"))
+            .contains("below the ground"),
+        "a vehicle can't start underground");
+  check(scene_error(scene_with(R"(<vehicle name="a" file="x.xml">)" + minimal_vehicle_body + "</vehicle>"))
+            .contains("not both"),
+        "a vehicle is either from a file or inline");
+}
+
+}  // namespace
+
+// Takes a directory to write files in.
+int main(int argc, char** argv) {
+  if (argc != 2) {
+    std::println(stderr, "usage: {} DIRECTORY", argv[0]);
+    return EXIT_FAILURE;
+  }
+  test_round_trip();
+  test_vehicle_errors();
+  test_scene(argv[1]);
+  if (failures == 0) {
+    std::println("All file checks passed");
+  }
+  return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+}

@@ -151,6 +151,9 @@ class SimRunner {
   // Only before run() is first called; later, push a SpawnVehicle. Throws if the
   // vehicle can't be added.
   void add_vehicle(VehicleSpec spec);
+  // Only before run() is first called; later, push a SetObstacle. Throws
+  // std::invalid_argument if the obstacle is invalid.
+  void add_obstacle(const Obstacle& obstacle);
 
   // Steps until the simulation time reaches `until` or a stop is requested.
   void run(std::stop_token stop, double until = std::numeric_limits<double>::infinity());

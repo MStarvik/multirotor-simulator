@@ -8,7 +8,7 @@
 #include <string_view>
 #include <vector>
 
-#include "sim/multirotor.hpp"
+#include "sim/math.hpp"
 
 namespace sim::runtime {
 
@@ -27,10 +27,11 @@ enum class FlightMode {
 };
 
 struct Options {
-  SymmetricFrame frame;  // Shared by all vehicles.
-  // Vehicle names, which name their SITL sockets. Vehicle i starts i·spacing east of
-  // the origin.
-  std::vector<std::string> vehicles{"drone0"};
+  // Simulator and recorder: the scene file the simulation starts with, if any.
+  std::filesystem::path scene;
+  // Pilot and example client: the vehicles to fly, by the names of their SITL
+  // sockets. Empty when not given.
+  std::vector<std::string> vehicles;
   double step_size = 0.001;  // s
   std::uint64_t seed = 1;    // Sensor noise seed.
   std::string instance = "default";         // Names this simulator's socket directory.

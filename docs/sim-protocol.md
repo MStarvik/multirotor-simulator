@@ -79,7 +79,7 @@ bytes.
 | `SIM_CTL_RESET` | header only | Puts every vehicle back where it started, and simulation time back to 0 |
 | `SIM_CTL_SET_SPEED` | `sim_ctl_set_speed` (24 bytes): `speed` | Speed relative to real time. `SIM_UNSUPPORTED` for a simulator that isn't paced to the clock, such as one started with `--unpaced`. |
 | `SIM_CTL_PILOT_INPUT` | `sim_ctl_pilot_input` (80 bytes): `vehicle`, `sticks[4]` | Roll, pitch, yaw and throttle sticks in [−1, 1] for a vehicle's flight controller, which gets them in `sim_sitl_sensors.pilot`, until replaced. `multirotor-sim-pilot` flies with them. |
-| `SIM_CTL_SPAWN_VEHICLE` | `sim_ctl_spawn_vehicle` (104 bytes): `name`, `rotor_count`, `arm_length`, `mass`, `position[3]`, `yaw` | Adds a vehicle, which stays until removed (also after the client disconnects). See below. |
+| `SIM_CTL_SPAWN_VEHICLE` | `sim_ctl_spawn_vehicle` (88 bytes): `name`, `position[3]`, `yaw`, `vehicle_size`; then `vehicle_size` bytes of a vehicle file | Adds a vehicle, which stays until removed (also after the client disconnects). See below. |
 | `SIM_CTL_REMOVE_VEHICLE` | `sim_ctl_remove_vehicle` (48 bytes): `name` | Removes a vehicle. If it had an external flight controller, that sees its SITL socket close. |
 | `SIM_CTL_SET_OBSTACLE` | `sim_ctl_set_obstacle` (128 bytes): a `sim_obstacle` | Adds an obstacle, or replaces the one with the same name, which is how to move one. See below. |
 | `SIM_CTL_REMOVE_OBSTACLE` | `sim_ctl_remove_obstacle` (48 bytes): `name` | Removes an obstacle |
@@ -87,12 +87,14 @@ bytes.
 A request's effect can be seen as soon as its reply is sent: a `SIM_CTL_GET_SCENE`
 or `SIM_CTL_GET_STATE` sent after the reply arrives sees it.
 
-**Spawning.** A spawned vehicle is a symmetric frame like the simulator's own:
-`rotor_count` (even, 4 to 12), `arm_length` (m) and `mass` (kg) left at 0 take the
-simulator's values from its command line. It starts at `position` (world frame;
-`z` ≤ 0, since down is positive) with heading `yaw` (radians clockwise from north),
-and a reset puts it back there. Its name must be unique and valid as a file name:
-up to 32 letters, digits, `-`, `_` and `.`, not starting with `.`.
+**Spawning.** A spawned vehicle is described by the [vehicle file](files.md) that
+follows the message: its XML, at most 64 KiB (`SIM_MAX_VEHICLE_FILE_SIZE`). An
+invalid file is refused with `SIM_INVALID`, and a message saying where it is wrong.
+The vehicle starts at `position` (world frame; `z` ≤ 0, since down is positive)
+with heading `yaw` (radians clockwise from north), and a reset puts it back there.
+Its name must be unique and valid as a file name: up to 32 letters, digits, `-`,
+`_` and `.`, not starting with `.`. `multirotor-sim-ctl spawn` sends a vehicle file,
+or one it generates like `multirotor-sim-make-vehicle`.
 
 Its flight controller connects to `<socket dir>/vehicles/<name>.sock`, which
 exists once the reply is sent. Like every vehicle, it holds the whole simulation

@@ -1,0 +1,4 @@
+<scene xmlns="urn:multirotor-sim:1">
+  <vehicle name="alpha" file="../../vehicles/quadrotor.xml"/>
+  <vehicle name="bravo" file="../../vehicles/quadrotor.xml" position="0 2.2 0"/>
+</scene>

@@ -1,25 +1,12 @@
 #include "app/setup.hpp"
 
-#include <algorithm>
-#include <cmath>
 #include <memory>
+#include <stdexcept>
+#include <utility>
 
 #include "ipc/sitl_controller.hpp"
 
 namespace sim::app {
-namespace {
-
-constexpr double vehicle_gap = 1.5;  // m between the propeller tips of neighbors.
-
-}  // namespace
-
-Vec3 start_position(const MultirotorModel& model, std::size_t index) {
-  double radius = 0.0;  // Of the circle around the propellers.
-  for (const Rotor& rotor : model.rotors) {
-    radius = std::max(radius, std::hypot(rotor.position.x, rotor.position.y) + model.propulsion.propeller_radius);
-  }
-  return {0.0, static_cast<double>(index) * (2.0 * radius + vehicle_gap), 0.0};
-}
 
 runtime::SimRunner make_runner(const runtime::Options& options, const ipc::SocketDirectory& sockets,
                                runtime::ClockPolicy clock) {
@@ -32,17 +19,23 @@ runtime::SimRunner make_runner(const runtime::Options& options, const ipc::Socke
   return runtime::SimRunner{step_size, options.seed, std::move(make_controller), clock};
 }
 
-std::vector<runtime::VehicleSpec> initial_vehicles(const runtime::Options& options) {
-  const MultirotorModel model = make_multirotor(options.frame);
-  std::vector<runtime::VehicleSpec> vehicles;
-  for (std::size_t i = 0; i < options.vehicles.size(); ++i) {
-    vehicles.push_back({
-        .name = options.vehicles[i],
-        .model = model,
-        .initial_state = {.position = start_position(model, i)},
-    });
+files::SceneFile read_scene(const runtime::Options& options) {
+  if (!options.vehicles.empty()) {
+    throw std::invalid_argument{
+        "--vehicle names a vehicle for a pilot to fly; the simulator takes its vehicles from a --scene, or from "
+        "multirotor-sim-ctl spawn"};
   }
-  return vehicles;
+  return options.scene.empty() ? files::SceneFile{} : files::load_scene(options.scene);
+}
+
+void add_scene(files::SceneFile scene, runtime::SimRunner& runner) {
+  // Obstacles first, so that a vehicle placed in one is lifted onto it.
+  for (const runtime::Obstacle& obstacle : scene.obstacles) {
+    runner.add_obstacle(obstacle);
+  }
+  for (runtime::VehicleSpec& vehicle : scene.vehicles) {
+    runner.add_vehicle(std::move(vehicle));
+  }
 }
 
 }  // namespace sim::app

@@ -82,14 +82,13 @@ pid_t start_viewer(const runtime::Options& options, const sigset_t& original_sig
 int run(const runtime::Options& options, const sigset_t& waited_signals, const sigset_t& original_signal_mask) {
   const runtime::ClockPolicy clock = options.unpaced ? runtime::ClockPolicy{runtime::AsFastAsPossible{}}
                                                      : runtime::ClockPolicy{runtime::RealTime{.speed = options.speed}};
+  files::SceneFile scene_file = app::read_scene(options);
   const ipc::SocketDirectory sockets{options.socket_directory};
   runtime::SimRunner runner = app::make_runner(options, sockets, clock);
-  const ipc::SimServer server{sockets.sim_socket(), runner, options.frame};
+  const ipc::SimServer server{sockets.sim_socket(), runner};
   // After the simulator socket, so that a flight controller that is already
   // waiting finds it as soon as its SITL socket accepts it.
-  for (runtime::VehicleSpec& vehicle : app::initial_vehicles(options)) {
-    runner.add_vehicle(std::move(vehicle));
-  }
+  app::add_scene(std::move(scene_file), runner);
 
   const auto wall_start = std::chrono::steady_clock::now();
   std::atomic<bool> diverged = false;

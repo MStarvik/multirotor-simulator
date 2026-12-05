@@ -230,8 +230,9 @@ int run(const runtime::Options& options) {
   }
 
   std::println("Flying in {} mode", to_string(options.flight_mode));
+  const std::vector<std::string> names = options.vehicles.empty() ? std::vector<std::string>{"drone0"} : options.vehicles;
   std::vector<Vehicle> vehicles;
-  for (const std::string& name : options.vehicles) {
+  for (const std::string& name : names) {
     vehicles.push_back({.name = name,
                         .socket = options.socket_directory / "vehicles" / std::format("{}.sock", name),
                         .fd = {},
@@ -244,7 +245,7 @@ int run(const runtime::Options& options) {
   }
   std::size_t name_width = 0;
   if (vehicles.size() > 1) {
-    name_width = std::ranges::max(options.vehicles, {}, &std::string::size).size();
+    name_width = std::ranges::max(names, {}, &std::string::size).size();
   }
 
   std::vector<pollfd> entries;

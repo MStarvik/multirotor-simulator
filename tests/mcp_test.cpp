@@ -64,7 +64,7 @@ class TestSimulator {
                 },
                 sim::runtime::AsFastAsPossible{}} {
     runner_.add_vehicle({.name = "alpha", .model = sim::make_multirotor({}), .initial_state = {}});
-    server_ = std::make_unique<sim::ipc::SimServer>(directory / "sim.sock", runner_, sim::SymmetricFrame{});
+    server_ = std::make_unique<sim::ipc::SimServer>(directory / "sim.sock", runner_);
     thread_ = std::jthread{[this](std::stop_token stop) { runner_.run(stop); }};
   }
 

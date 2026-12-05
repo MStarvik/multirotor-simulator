@@ -14,9 +14,11 @@
 
 #include <multirotor_sim/sim.h>
 
+#include "files/vehicle_file.hpp"
 #include "ipc/messages.hpp"
 #include "runtime/sim_runner.hpp"
 #include "sim/math.hpp"
+#include "sim/multirotor.hpp"
 
 namespace sim::mcp {
 namespace {
@@ -715,15 +717,15 @@ std::vector<Tool> make_tools(const Simulators& simulators) {
               }
               name = unused_name("drone", taken, 0);  // As the simulator names its vehicles.
             }
-            sim_ctl_spawn_vehicle message{};
-            message.header = ipc::make_header(SIM_CTL_SPAWN_VEHICLE);
-            ipc::write_name(name, message.name);
-            message.rotor_count = static_cast<std::uint32_t>(rotors);
-            message.position[0] = north;
-            message.position[1] = east;
-            message.position[2] = -altitude;
-            message.yaw = to_radians(heading);
-            const sim_ctl_reply reply = simulator.request(ipc::to_bytes(message));
+            SymmetricFrame frame;
+            if (rotors != 0.0) {
+              frame.rotor_count = static_cast<int>(rotors);
+            }
+            const sim_ctl_reply reply = simulator.request(ipc::encode_spawn(
+                0, {.name = name,
+                    .position = {north, east, -altitude},
+                    .yaw = to_radians(heading),
+                    .vehicle = files::write_vehicle(make_multirotor(frame))}));
             if (reply.status == SIM_EXISTS) {
               throw ToolError{
                   std::format("A vehicle named {} exists already. {}", in_quotes(name),

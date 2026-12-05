@@ -118,6 +118,34 @@ std::vector<std::byte> encode_drawing(std::uint32_t id, const VizDrawing& drawin
   return bytes;
 }
 
+std::vector<std::byte> encode_spawn(std::uint32_t request_id, const SpawnRequest& request) {
+  expect(request.vehicle.size() <= SIM_MAX_VEHICLE_FILE_SIZE, "the vehicle file is larger than 64 KiB");
+  sim_ctl_spawn_vehicle message{};
+  message.header = make_header(SIM_CTL_SPAWN_VEHICLE, request_id);
+  write_name(request.name, message.name);
+  copy(request.position, message.position);
+  message.yaw = request.yaw;
+  message.vehicle_size = static_cast<std::uint32_t>(request.vehicle.size());
+  std::vector<std::byte> bytes = to_bytes(message);
+  const auto vehicle = std::as_bytes(std::span{request.vehicle});
+  bytes.insert(bytes.end(), vehicle.begin(), vehicle.end());
+  return bytes;
+}
+
+SpawnRequest decode_spawn(std::span<const std::byte> message) {
+  expect(message.size() >= sizeof(sim_ctl_spawn_vehicle), "a spawn request too short for its header");
+  const auto header = read_as<sim_ctl_spawn_vehicle>(message);
+  expect(header.vehicle_size <= SIM_MAX_VEHICLE_FILE_SIZE, "a vehicle file larger than 64 KiB");
+  const auto vehicle = trailing<sim_ctl_spawn_vehicle, char>(message, header.vehicle_size,
+                                                            "a spawn request whose size doesn't match its vehicle file");
+  return {
+      .name = read_name(header.name),
+      .position = to_vec3(header.position),
+      .yaw = header.yaw,
+      .vehicle = std::string{reinterpret_cast<const char*>(vehicle.data()), vehicle.size()},
+  };
+}
+
 std::vector<std::byte> encode_vehicles(const runtime::Roster& roster) {
   const std::size_t count = std::min<std::size_t>(roster.vehicles.size(), SIM_MAX_VEHICLES);
   const sim_view_vehicles header{

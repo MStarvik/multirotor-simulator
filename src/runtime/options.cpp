@@ -21,12 +21,11 @@ namespace {
 
 constexpr std::string_view usage = R"(Usage: {} [options]
 
-Vehicles:
-  --vehicle NAME      add a vehicle; repeat for more (default: one vehicle named drone0)
-  --vehicles N        add N vehicles named drone0 to drone<N-1>
-  --rotors N          number of rotors; even, 4 to 12 (default: 4)
-  --arm-length M      distance from the center to each rotor in meters (default: 0.225)
-  --mass KG           vehicle mass in kilograms (default: 1.0)
+Scene:
+  --scene FILE        simulator and recorder: start with the vehicles and
+                      obstacles in this scene file (default: none; add them
+                      with multirotor-sim-ctl)
+  --vehicle NAME      pilot: a vehicle to fly; repeat for more (default: drone0)
 
 Sockets:
   --instance NAME     names the simulator, so that several can run at once: its
@@ -176,7 +175,6 @@ std::filesystem::path default_socket_directory(std::string_view instance) {
 
 std::optional<Options> parse_options(std::span<char* const> args) {
   Options options;
-  options.vehicles.clear();
   bool instance_given = false;
   const std::string_view program = args.empty() ? "multirotor-sim" : args.front();
 
@@ -194,20 +192,8 @@ std::optional<Options> parse_options(std::span<char* const> args) {
       return std::nullopt;
     } else if (option == "--vehicle") {
       options.vehicles.emplace_back(validated_name(option, value()));
-    } else if (option == "--vehicles") {
-      const auto count = parse_number<int>(option, value());
-      if (count < 1 || count > 64) {
-        throw std::invalid_argument{"--vehicles must be between 1 and 64"};
-      }
-      for (int n = 0; n < count; ++n) {
-        options.vehicles.push_back(std::format("drone{}", n));
-      }
-    } else if (option == "--rotors") {
-      options.frame.rotor_count = parse_number<int>(option, value());
-    } else if (option == "--arm-length") {
-      options.frame.arm_length = parse_number<double>(option, value());
-    } else if (option == "--mass") {
-      options.frame.body.mass = parse_number<double>(option, value());
+    } else if (option == "--scene") {
+      options.scene = value();
     } else if (option == "--instance") {
       options.instance = validated_name(option, value());
       instance_given = true;
@@ -270,16 +256,10 @@ std::optional<Options> parse_options(std::span<char* const> args) {
     throw std::invalid_argument{"--msaa must be 1, 2, 4 or 8"};
   }
 
-  if (options.vehicles.empty()) {
-    options.vehicles.emplace_back("drone0");
-  }
   for (auto i = options.vehicles.begin(); i != options.vehicles.end(); ++i) {
     if (std::find(std::next(i), options.vehicles.end(), *i) != options.vehicles.end()) {
       throw std::invalid_argument{std::format("there are two vehicles named '{}'", *i)};
     }
-  }
-  if (!options.follow.empty() && std::ranges::find(options.vehicles, options.follow) == options.vehicles.end()) {
-    throw std::invalid_argument{std::format("--follow: there is no vehicle named '{}'", options.follow)};
   }
 
   if (instance_given && !options.socket_directory.empty()) {

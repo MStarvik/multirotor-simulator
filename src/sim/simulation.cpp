@@ -151,22 +151,22 @@ constexpr float convex_radius = 0.001f;  // m
 // The shape the vehicle collides with: its FrameGeometry. The body's origin is
 // its center of mass, as for VehicleState::position.
 JPH::RefConst<JPH::Shape> make_vehicle_shape(const MultirotorModel& model) {
-  const FrameGeometry& geometry = model.geometry;
   JPH::StaticCompoundShapeSettings compound;
-  compound.AddShape(JPH::Vec3::sZero(), JPH::Quat::sIdentity(),
-                    new JPH::BoxShape{to_jolt(geometry.hub_half_extents), convex_radius});
-
-  constexpr float disc_half_thickness = 0.002f;  // m
-  for (const Rotor& rotor : model.rotors) {
-    const Vec3& p = rotor.position;
-    const double reach = std::hypot(p.x, p.y);
-    const auto arm_yaw = static_cast<float>(std::atan2(p.y, p.x));
-    compound.AddShape(to_jolt(0.5 * p), JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), arm_yaw),
-                      new JPH::BoxShape{to_jolt(Vec3{0.5 * reach, geometry.arm_half_width, geometry.arm_half_width}),
-                                        convex_radius});
-    compound.AddShape(to_jolt(p + Vec3{0.0, 0.0, -geometry.propeller_height}), along_z(),
-                      new JPH::CylinderShape{disc_half_thickness,
-                                             static_cast<float>(model.propulsion.propeller_radius), convex_radius});
+  for (const CollisionShape& part : model.collision) {
+    const JPH::Quat rotation = to_jolt(part.rotation);
+    const Vec3 half = 0.5 * part.size;
+    switch (part.kind) {
+      case ShapeKind::box:
+        compound.AddShape(to_jolt(part.position), rotation,
+                          new JPH::BoxShape{to_jolt(half), std::min(convex_radius, static_cast<float>(
+                                                                                       std::min({half.x, half.y, half.z})))});
+        break;
+      case ShapeKind::cylinder:
+        compound.AddShape(to_jolt(part.position), rotation * along_z(),
+                          new JPH::CylinderShape{static_cast<float>(half.z), static_cast<float>(half.x),
+                                                 std::min(convex_radius, static_cast<float>(std::min(half.x, half.z)))});
+        break;
+    }
   }
 
   const JPH::ShapeSettings::ShapeResult parts = compound.Create();
@@ -324,6 +324,7 @@ Simulation::Simulation(Simulation&&) noexcept = default;
 Simulation& Simulation::operator=(Simulation&&) noexcept = default;
 
 std::size_t Simulation::add_vehicle(MultirotorModel model, const VehicleState& initial_state) {
+  validate(model);
   Vehicle vehicle{std::move(model), initial_state, step_size_, mix(seed_ ^ mix(vehicles_added_))};
   add_body(vehicle);
   lift_out_of_obstacles(vehicle);

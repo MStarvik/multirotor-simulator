@@ -61,6 +61,16 @@ FetchContent_Declare(JoltPhysics
   EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(JoltPhysics)
 
+# pugixml reads and writes the vehicle and scene files.
+set(PUGIXML_INSTALL OFF)
+set(PUGIXML_NO_XPATH ON)
+FetchContent_Declare(pugixml
+  URL https://github.com/zeux/pugixml/releases/download/v1.15/pugixml-1.15.tar.gz
+  URL_HASH SHA256=655ade57fa703fb421c2eb9a0113b5064bddb145d415dd1f88c79353d90d511a
+  SYSTEM
+  EXCLUDE_FROM_ALL)
+FetchContent_MakeAvailable(pugixml)
+
 # -----------------------------------------------------------------------------
 # Shared build options
 # -----------------------------------------------------------------------------
@@ -102,6 +112,21 @@ target_link_libraries(sim_runtime
   PRIVATE sim_build_options)
 
 # -----------------------------------------------------------------------------
+# Files: vehicle and scene files, and generating vehicles
+# -----------------------------------------------------------------------------
+
+add_library(sim_files STATIC
+  src/files/scene_file.cpp
+  src/files/vehicle_file.cpp
+  src/files/xml.cpp)
+target_link_libraries(sim_files
+  PUBLIC sim_runtime
+  PRIVATE sim_build_options pugixml::pugixml)
+
+add_executable(multirotor-sim-make-vehicle src/make_vehicle/main.cpp)
+target_link_libraries(multirotor-sim-make-vehicle PRIVATE sim_build_options sim_files)
+
+# -----------------------------------------------------------------------------
 # Control: the attitude controller that multirotor-sim-pilot flies with
 # -----------------------------------------------------------------------------
 
@@ -129,7 +154,7 @@ add_library(sim_ipc STATIC
   src/ipc/sim_server.cpp)
 target_link_libraries(sim_ipc
   PUBLIC sim_runtime sim_protocol
-  PRIVATE sim_build_options)
+  PRIVATE sim_build_options sim_files)
 
 # -----------------------------------------------------------------------------
 # App: the vehicles and flight controllers the programs set up from the options
@@ -137,7 +162,7 @@ target_link_libraries(sim_ipc
 
 add_library(sim_app STATIC src/app/setup.cpp)
 target_link_libraries(sim_app
-  PUBLIC sim_ipc sim_runtime
+  PUBLIC sim_files sim_ipc sim_runtime
   PRIVATE sim_build_options)
 
 # -----------------------------------------------------------------------------
@@ -159,7 +184,7 @@ target_link_libraries(multirotor-sim-pilot PRIVATE sim_build_options sim_control
 # -----------------------------------------------------------------------------
 
 add_executable(multirotor-sim-ctl src/ctl/main.cpp)
-target_link_libraries(multirotor-sim-ctl PRIVATE sim_build_options sim_ipc)
+target_link_libraries(multirotor-sim-ctl PRIVATE sim_build_options sim_files sim_ipc)
 
 # -----------------------------------------------------------------------------
 # MCP server: lets a model control the running simulators
@@ -172,7 +197,7 @@ add_library(sim_mcp STATIC
   src/mcp/tools.cpp)
 target_link_libraries(sim_mcp
   PUBLIC sim_ipc
-  PRIVATE sim_build_options)
+  PRIVATE sim_build_options sim_files)
 
 add_executable(multirotor-sim-mcp src/mcp/main.cpp)
 target_link_libraries(multirotor-sim-mcp PRIVATE sim_build_options sim_mcp)
@@ -198,41 +223,53 @@ add_test(NAME sensors COMMAND sensor-test)
 add_executable(physics-test tests/physics_test.cpp)
 target_link_libraries(physics-test PRIVATE sim_build_options sim_core)
 add_test(NAME physics COMMAND physics-test)
+add_executable(files-test tests/files_test.cpp)
+target_link_libraries(files-test PRIVATE sim_build_options sim_files)
+add_test(NAME files COMMAND files-test ${CMAKE_CURRENT_BINARY_DIR}/files-test-data)
 add_executable(sim-server-test tests/sim_server_test.cpp)
-target_link_libraries(sim-server-test PRIVATE sim_build_options sim_ipc)
+target_link_libraries(sim-server-test PRIVATE sim_build_options sim_files sim_ipc)
 add_test(NAME sim-server COMMAND sim-server-test ${test_sockets}/sim-server)
 add_executable(mcp-test tests/mcp_test.cpp)
 target_link_libraries(mcp-test PRIVATE sim_build_options sim_mcp)
 add_test(NAME mcp COMMAND mcp-test ${test_sockets}/mcp)
-# The pilot flies the demo flight in an unpaced simulator, and both fail if the state
-# diverges. The rest of the arguments go to both. A simulator whose pilot has failed
-# would wait for it forever, so it is stopped.
-function(add_demo_test name sockets)
+# The pilot flies the demo flight in an unpaced simulator started with a scene, and
+# both fail if the state diverges. The rest of the arguments go to the pilot. A
+# simulator whose pilot has failed would wait for it forever, so it is stopped.
+function(add_demo_test name sockets scene)
   add_test(NAME ${name}
-    COMMAND sh -c [[simulator=$1 pilot=$2 sockets=$3; shift 3
-                    "$simulator" --unpaced --duration 10 --socket-dir "$sockets" "$@" >/dev/null & pid=$!
+    COMMAND sh -c [[simulator=$1 pilot=$2 sockets=$3 scene=$4; shift 4
+                    "$simulator" --unpaced --duration 10 --socket-dir "$sockets" --scene "$scene" >/dev/null & pid=$!
                     if "$pilot" --demo --socket-dir "$sockets" "$@"; then wait $pid; exit; fi
                     kill $pid; wait $pid; exit 1]]
-      sh $<TARGET_FILE:multirotor-sim> $<TARGET_FILE:multirotor-sim-pilot> ${test_sockets}/${sockets} ${ARGN})
+      sh $<TARGET_FILE:multirotor-sim> $<TARGET_FILE:multirotor-sim-pilot> ${test_sockets}/${sockets}
+      ${CMAKE_CURRENT_SOURCE_DIR}/${scene} ${ARGN})
 endfunction()
-add_demo_test(demo-quadrotor quadrotor)
-add_demo_test(demo-hexarotor hexarotor --rotors 6)
-add_demo_test(demo-octorotor octorotor --rotors 8 --mass 2.5)
-add_demo_test(demo-three-vehicles three --vehicles 3)
-add_demo_test(demo-rate-mode rate --mode rate)
+add_demo_test(demo-quadrotor quadrotor scenes/demo.xml)
+add_demo_test(demo-hexarotor hexarotor tests/scenes/hexarotor.xml)
+add_demo_test(demo-octorotor octorotor tests/scenes/octorotor.xml)
+add_demo_test(demo-three-vehicles three scenes/three-vehicles.xml --vehicle drone0 --vehicle drone1 --vehicle drone2)
+add_demo_test(demo-rate-mode rate scenes/demo.xml --mode rate)
+add_demo_test(demo-obstacles obstacles scenes/obstacles.xml)
+# The example vehicle files are what the generator writes.
+add_test(NAME vehicle-files
+  COMMAND sh -c [[generate=$1 vehicles=$2
+                  "$generate" | cmp -s - "$vehicles/quadrotor.xml" &&
+                  "$generate" --rotors 6 | cmp -s - "$vehicles/hexarotor.xml" &&
+                  "$generate" --rotors 8 --mass 2.5 | cmp -s - "$vehicles/octorotor.xml"]]
+    sh $<TARGET_FILE:multirotor-sim-make-vehicle> ${CMAKE_CURRENT_SOURCE_DIR}/vehicles)
 # Lockstep over the SITL socket: the example client flies a circle and fails if it
 # tracks it poorly. The simulator runs in the background and ends the run.
 add_test(NAME sitl-lockstep
-  COMMAND sh -c [["$1" --unpaced --socket-dir "$3" --duration 20 >/dev/null & simulator=$!
+  COMMAND sh -c [["$1" --unpaced --socket-dir "$3" --scene "$4" --duration 20 >/dev/null & simulator=$!
                   "$2" --socket-dir "$3"; client=$?
                   wait $simulator && exit $client]]
     sh $<TARGET_FILE:multirotor-sim> $<TARGET_FILE:sitl-example-client>
-    ${test_sockets}/sitl)
+    ${test_sockets}/sitl ${CMAKE_CURRENT_SOURCE_DIR}/scenes/demo.xml)
 # Vehicles and obstacles added and removed while the simulator runs, through its
 # socket. Without flight controllers, the simulation holds, but requests are still
 # applied.
 add_test(NAME spawn-and-remove
-  COMMAND sh -c [[tool=$2 sockets=$3
+  COMMAND sh -c [[tool=$2 sockets=$3 vehicles=$4
                   "$1" --socket-dir "$sockets" >/dev/null & simulator=$!
                   ctl() { "$tool" --socket-dir "$sockets" "$@"; }
                   sleep 0.5
@@ -243,6 +280,9 @@ add_test(NAME spawn-and-remove
                   ctl remove bravo && [ ! -e "$sockets/vehicles/bravo.sock" ] &&
                   ctl remove alpha && ! ctl remove alpha 2>/dev/null &&
                   ! ctl spawn charlie --rotors 5 2>/dev/null &&
+                  ctl spawn delta --file "$vehicles/octorotor.xml" --at 0,9 &&
+                  ctl status | grep -q "delta: 8 rotors" && ctl remove delta &&
+                  ! ctl spawn echo --file "$vehicles/missing.xml" 2>/dev/null &&
                   ctl obstacle wall box --at 5,0 --size 0.3,6,3 --yaw 10 &&
                   ctl obstacle pole cylinder --at 3,3 --size 0.4,0,4 --color 0.8,0.2,0.2 &&
                   ctl status | grep -q "pole: cylinder at 3.00,3.00,0.00, diameter 0.40, height 4.00" &&
@@ -251,17 +291,18 @@ add_test(NAME spawn-and-remove
                   ctl remove-obstacle pole && ! ctl remove-obstacle pole 2>/dev/null &&
                   ctl speed 2 && ctl pause && ctl resume && ctl reset; result=$?
                   kill $simulator; wait $simulator; exit $result]]
-    sh $<TARGET_FILE:multirotor-sim> $<TARGET_FILE:multirotor-sim-ctl> ${test_sockets}/spawn)
+    sh $<TARGET_FILE:multirotor-sim> $<TARGET_FILE:multirotor-sim-ctl> ${test_sockets}/spawn
+    ${CMAKE_CURRENT_SOURCE_DIR}/vehicles)
 # Two vehicles in lockstep, each with its own flight controller.
 add_test(NAME sitl-two-vehicles
-  COMMAND sh -c [["$1" --unpaced --vehicle alpha --vehicle bravo --socket-dir "$3" --duration 20 >/dev/null &
+  COMMAND sh -c [["$1" --unpaced --scene "$4" --socket-dir "$3" --duration 20 >/dev/null &
                   simulator=$!
                   "$2" --socket-dir "$3" --vehicle alpha >/dev/null & alpha=$!
                   "$2" --socket-dir "$3" --vehicle bravo; bravo=$?
                   wait $alpha; alpha=$?
                   wait $simulator && [ $alpha -eq 0 ] && exit $bravo]]
     sh $<TARGET_FILE:multirotor-sim> $<TARGET_FILE:sitl-example-client>
-    ${test_sockets}/pair)
+    ${test_sockets}/pair ${CMAKE_CURRENT_SOURCE_DIR}/tests/scenes/pair.xml)
 set_tests_properties(sitl-lockstep PROPERTIES TIMEOUT 60)
 
 # -----------------------------------------------------------------------------

@@ -52,6 +52,14 @@ void SimRunner::add_vehicle(VehicleSpec spec) {
   publish();
 }
 
+void SimRunner::add_obstacle(const Obstacle& obstacle) {
+  const CommandResult result = set_obstacle(obstacle);
+  if (result.status != Status::ok) {
+    throw std::invalid_argument{result.message};
+  }
+  publish();
+}
+
 void SimRunner::add(VehicleSpec spec) {
   if (!is_valid_name(spec.name)) {
     throw std::invalid_argument{std::format(

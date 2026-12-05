@@ -45,6 +45,7 @@
 #define SIM_MAX_VEHICLES 256u
 #define SIM_MAX_OBSTACLES 1024u
 #define SIM_MAX_ROTORS 12u
+#define SIM_MAX_VEHICLE_FILE_SIZE 65536u
 
 enum sim_message_type : uint32_t {
   // Drawings, client -> simulator.
@@ -58,7 +59,7 @@ enum sim_message_type : uint32_t {
   SIM_CTL_RESET = 17,        // struct sim_header; puts every vehicle back where it started
   SIM_CTL_SET_SPEED = 18,    // struct sim_ctl_set_speed
   SIM_CTL_PILOT_INPUT = 19,  // struct sim_ctl_pilot_input
-  SIM_CTL_SPAWN_VEHICLE = 20,   // struct sim_ctl_spawn_vehicle
+  SIM_CTL_SPAWN_VEHICLE = 20,   // struct sim_ctl_spawn_vehicle, followed by the vehicle file
   SIM_CTL_REMOVE_VEHICLE = 21,  // struct sim_ctl_remove_vehicle
   SIM_CTL_SUBSCRIBE = 22,       // struct sim_header
   SIM_CTL_GET_STATE = 23,       // struct sim_header; answered with SIM_VIEW_STATE
@@ -126,20 +127,19 @@ struct sim_ctl_pilot_input {
   double sticks[4];  // Roll (+ right), pitch (+ forward), yaw (+ clockwise), throttle (+ up), in [-1, 1].
 };
 
-// Adds a vehicle, generated as a symmetric frame like the simulator's own, which
-// stays until removed. The frame fields left at 0 take the simulator's values. Like
-// every vehicle, it holds the whole simulation until a flight controller connects to
-// its SITL socket, <socket dir>/vehicles/<name>.sock, which exists once the reply
-// has been sent.
+// Adds a vehicle, described by a vehicle file (see docs/files.md), which stays until
+// removed. The message continues with vehicle_size bytes of the file's XML, so its
+// total size is sizeof(struct sim_ctl_spawn_vehicle) + vehicle_size. Like every
+// vehicle, it holds the whole simulation until a flight controller connects to its
+// SITL socket, <socket dir>/vehicles/<name>.sock, which exists once the reply has
+// been sent.
 struct sim_ctl_spawn_vehicle {
   struct sim_header header;
   char name[SIM_NAME_SIZE];  // Unique in the simulation.
-  uint32_t rotor_count;      // Even, 4 to 12.
-  uint32_t reserved;
-  double arm_length;         // From the center to each rotor, m.
-  double mass;               // kg
   double position[3];        // Where it starts, and where a reset puts it. World frame, m; z <= 0.
   double yaw;                // Heading, rad clockwise from north.
+  uint32_t vehicle_size;     // Bytes of XML that follow, at most SIM_MAX_VEHICLE_FILE_SIZE.
+  uint32_t reserved;
 };
 
 // Removes a vehicle. Its flight controller sees its SITL socket close.
@@ -167,8 +167,8 @@ struct sim_obstacle {
 };
 
 // Adds an obstacle, or replaces the one with the same name, which is how to move
-// one. Obstacles stay until removed. For now they are only shown: vehicles fly
-// through them.
+// one. Obstacles stay until removed. Vehicles collide with them, and a vehicle
+// inside one is lifted onto it.
 struct sim_ctl_set_obstacle {
   struct sim_header header;
   struct sim_obstacle obstacle;
@@ -287,7 +287,7 @@ static_assert(sizeof(struct sim_viz_path) == 40, "unexpected padding in sim_viz_
 static_assert(sizeof(struct sim_ctl_pause) == 24, "unexpected padding in sim_ctl_pause");
 static_assert(sizeof(struct sim_ctl_set_speed) == 24, "unexpected padding in sim_ctl_set_speed");
 static_assert(sizeof(struct sim_ctl_pilot_input) == 80, "unexpected padding in sim_ctl_pilot_input");
-static_assert(sizeof(struct sim_ctl_spawn_vehicle) == 104, "unexpected padding in sim_ctl_spawn_vehicle");
+static_assert(sizeof(struct sim_ctl_spawn_vehicle) == 88, "unexpected padding in sim_ctl_spawn_vehicle");
 static_assert(sizeof(struct sim_ctl_remove_vehicle) == 48, "unexpected padding in sim_ctl_remove_vehicle");
 static_assert(sizeof(struct sim_ctl_reply) == 136, "unexpected padding in sim_ctl_reply");
 static_assert(sizeof(struct sim_obstacle) == 112, "unexpected padding in sim_obstacle");
