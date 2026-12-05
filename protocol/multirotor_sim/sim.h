@@ -23,9 +23,10 @@
 // Viewers subscribe (SIM_CTL_SUBSCRIBE) to be sent what they need to show the
 // simulation: the vehicles (SIM_VIEW_VEHICLES) and obstacles (SIM_VIEW_OBSTACLES)
 // whenever they change, and everyone's drawings (SIM_VIZ_*, with ids chosen by the
-// simulator) as they change. The
-// simulator sends the latest of these when the subscriber's socket has room, so a
-// slow subscriber skips changes but always catches up. Any client can ask for the
+// simulator) as they change. The simulator sends the latest of these when the
+// subscriber's socket has room, so a slow subscriber skips changes but always
+// catches up. A subscriber is also given shared memory (SIM_VIEW_SNAPSHOTS) where it
+// can ask for snapshots of the state, and lease the latest. Any client can ask for the
 // state of the vehicles (SIM_CTL_GET_STATE), answered with SIM_VIEW_STATE, or for
 // everything in the simulation at once (SIM_CTL_GET_SCENE), answered with
 // SIM_VIEW_SCENE.
@@ -46,6 +47,7 @@
 #define SIM_MAX_OBSTACLES 1024u
 #define SIM_MAX_ROTORS 12u
 #define SIM_MAX_VEHICLE_FILE_SIZE 65536u
+#define SIM_SNAPSHOT_NONE 0xffffffffu  // No snapshot buffer.
 
 enum sim_message_type : uint32_t {
   // Drawings, client -> simulator.
@@ -75,6 +77,7 @@ enum sim_message_type : uint32_t {
   SIM_VIEW_STATE = 65,     // struct sim_view_state, followed by its vehicles' states
   SIM_VIEW_OBSTACLES = 66,  // struct sim_view_obstacles, followed by its obstacles
   SIM_VIEW_SCENE = 67,      // struct sim_view_scene, followed by its vehicles and obstacles
+  SIM_VIEW_SNAPSHOTS = 68,  // struct sim_view_snapshots, with two file descriptors
 };
 
 struct sim_header {
@@ -281,6 +284,79 @@ struct sim_view_scene_vehicle {
   double attitude[4];         // Quaternion w, x, y, z rotating body vectors into the world frame.
 };
 
+// Snapshots of the state, in shared memory.
+//
+// Right after subscribing, a subscriber is sent SIM_VIEW_SNAPSHOTS with two file
+// descriptors (SCM_RIGHTS): the snapshot pool, which it maps read-only, and its own
+// control region, which it maps read-write. A simulator that has as many subscribers
+// with snapshots as it can serve sends none, and the subscriber asks for the state
+// with SIM_CTL_GET_STATE instead.
+//
+// The pool starts with a struct sim_snapshot_pool, followed at buffers_offset by
+// buffer_count buffers of buffer_size bytes, each a struct sim_snapshot followed by
+// its vehicles and obstacles. The simulator writes a snapshot after a step only if a
+// subscriber has asked for one, into a buffer no subscriber holds, and then makes
+// it the latest. To read it:
+//
+//   1. Ask: store 1 in the control region's request. The simulator answers after its
+//      next step, also while it is paused or waiting for a flight controller, and
+//      stores 0 again.
+//   2. Lease the latest: load the pool's latest, store it in the control region's
+//      lease, and load latest again. If it changed, try again; if it is
+//      SIM_SNAPSHOT_NONE, there is no snapshot yet.
+//   3. Read the buffer, for as long as needed: the simulator doesn't write a buffer
+//      that is leased.
+//   4. Release it: store SIM_SNAPSHOT_NONE in lease.
+//
+// latest, lease and request are accessed atomically (C11 atomics or __atomic
+// builtins, sequentially consistent), by both processes. A subscriber holds at most
+// one buffer, so the simulator never waits for one.
+struct sim_snapshot_pool {
+  uint32_t buffer_count;
+  uint32_t buffer_size;     // Bytes, including the struct sim_snapshot.
+  uint32_t buffers_offset;  // Bytes from the start of the pool to the first buffer.
+  uint32_t latest;          // Atomic. The buffer holding the latest snapshot, or SIM_SNAPSHOT_NONE.
+};
+
+// A subscriber's own control region.
+struct sim_snapshot_control {
+  uint32_t lease;    // Atomic. The buffer the subscriber holds, or SIM_SNAPSHOT_NONE.
+  uint32_t request;  // Atomic. 1 asks for a snapshot after the next step; the simulator stores 0.
+};
+
+struct sim_snapshot {
+  uint64_t sequence;          // 1 for the simulator's first snapshot, and increasing.
+  double time;                // Simulation time, s.
+  double real_time_factor;    // Recent simulated seconds per wall-clock second.
+  uint64_t roster_version;    // Of the SIM_VIEW_VEHICLES the vehicles are in the order of.
+  uint64_t obstacles_version; // Of the SIM_VIEW_OBSTACLES the obstacles are in the order of.
+  uint32_t flags;             // enum sim_view_state_flags
+  uint32_t vehicle_count;     // struct sim_snapshot_vehicle that follow.
+  uint32_t obstacle_count;    // struct sim_snapshot_obstacle that follow the vehicles.
+  uint32_t reserved;
+};
+
+struct sim_snapshot_vehicle {
+  double position[3];                  // World frame, m.
+  double attitude[4];                  // Quaternion w, x, y, z rotating body vectors into the world frame.
+  float rotor_speeds[SIM_MAX_ROTORS];  // rad/s, in the order of the vehicle's rotors.
+  uint32_t flags;                      // enum sim_view_vehicle_flags
+  uint32_t reserved;
+};
+
+struct sim_snapshot_obstacle {
+  double position[3];  // The center of its base, world frame, m.
+  double attitude[4];  // Quaternion w, x, y, z rotating the obstacle into the world frame.
+};
+
+// Simulator -> subscriber, with the pool's and the control region's file
+// descriptors, in that order.
+struct sim_view_snapshots {
+  struct sim_header header;  // header.id is 0.
+  uint64_t pool_size;        // Bytes to map of the pool.
+  uint64_t control_size;     // Bytes to map of the control region.
+};
+
 static_assert(sizeof(struct sim_header) == 16, "unexpected padding in sim_header");
 static_assert(sizeof(struct sim_viz_marker) == 48, "unexpected padding in sim_viz_marker");
 static_assert(sizeof(struct sim_viz_path) == 40, "unexpected padding in sim_viz_path");
@@ -300,3 +376,9 @@ static_assert(sizeof(struct sim_view_vehicle_state) == 64, "unexpected padding i
 static_assert(sizeof(struct sim_view_state) == 48, "unexpected padding in sim_view_state");
 static_assert(sizeof(struct sim_view_scene) == 56, "unexpected padding in sim_view_scene");
 static_assert(sizeof(struct sim_view_scene_vehicle) == 144, "unexpected padding in sim_view_scene_vehicle");
+static_assert(sizeof(struct sim_snapshot_pool) == 16, "unexpected padding in sim_snapshot_pool");
+static_assert(sizeof(struct sim_snapshot_control) == 8, "unexpected padding in sim_snapshot_control");
+static_assert(sizeof(struct sim_snapshot) == 56, "unexpected padding in sim_snapshot");
+static_assert(sizeof(struct sim_snapshot_vehicle) == 112, "unexpected padding in sim_snapshot_vehicle");
+static_assert(sizeof(struct sim_snapshot_obstacle) == 56, "unexpected padding in sim_snapshot_obstacle");
+static_assert(sizeof(struct sim_view_snapshots) == 32, "unexpected padding in sim_view_snapshots");

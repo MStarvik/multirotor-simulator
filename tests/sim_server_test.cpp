@@ -29,6 +29,7 @@
 #include "ipc/messages.hpp"
 #include "ipc/sim_client.hpp"
 #include "ipc/sim_server.hpp"
+#include "ipc/snapshot_pool.hpp"
 #include "ipc/unix_socket.hpp"
 #include "runtime/sim_runner.hpp"
 #include "sim/multirotor.hpp"
@@ -209,6 +210,36 @@ void test_subscriber(const std::filesystem::path& socket) {
 }
 
 // The scene, or nullopt if none comes in time.
+// Subscribers get the state from snapshots in shared memory, as many as the
+// simulator has places for; the rest over the socket.
+void test_snapshots(const std::filesystem::path& socket) {
+  std::vector<std::unique_ptr<sim::ipc::SimClient>> viewers;
+  for (std::size_t i = 0; i < sim::ipc::max_snapshot_subscribers + 1; ++i) {
+    viewers.push_back(std::make_unique<sim::ipc::SimClient>(socket));
+  }
+  bool all_have_state = true;
+  for (const auto& viewer : viewers) {
+    all_have_state = receive_until(*viewer, [&] { return viewer->snapshot().vehicles.size() == 1; }) && all_have_state;
+  }
+  check(all_have_state, "every subscriber gets the state");
+  const auto with_snapshots = std::ranges::count_if(viewers, [](const auto& viewer) { return viewer->has_snapshots(); });
+  check(with_snapshots == sim::ipc::max_snapshot_subscribers, "all but one subscriber get snapshots");
+
+  sim::ipc::SimClient& viewer = *viewers.front();
+  const double time = viewer.snapshot().time;
+  check(receive_until(viewer, [&] { return viewer.snapshot().time > time; }), "snapshots follow the simulation");
+
+  // One that goes frees its place for the next.
+  viewers.erase(viewers.begin());
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{2};
+  bool place_freed = false;
+  while (!place_freed && std::chrono::steady_clock::now() < deadline) {
+    sim::ipc::SimClient next{socket};
+    place_freed = receive_until(next, [&] { return next.has_snapshots(); });
+  }
+  check(place_freed, "a subscriber that goes frees its place");
+}
+
 std::optional<sim::ipc::Scene> get_scene(const UniqueFd& client, std::uint32_t id) {
   send_message(client, header(SIM_CTL_GET_SCENE, id));
   std::vector<std::byte> message(sim::ipc::max_message_size);
@@ -313,6 +344,7 @@ int main(int argc, char** argv) {
     const std::jthread simulation{[&runner](std::stop_token stop) { runner.run(stop); }};
     test_drawings(server, socket);
     test_subscriber(socket);
+    test_snapshots(socket);
     test_scene(socket);
     test_spawn(socket);
     test_requests(socket);

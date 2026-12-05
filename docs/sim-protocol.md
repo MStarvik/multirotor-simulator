@@ -142,6 +142,12 @@ it needs to show the simulation:
   messages like the ones clients send, but with `header.id` chosen by the simulator,
   unique among all clients' drawings. Right after subscribing, every drawing there
   is; then whatever changes.
+- **`SIM_VIEW_SNAPSHOTS`**: `sim_view_snapshots` (32 bytes: `pool_size`,
+  `control_size`), once, right after subscribing, with two file descriptors
+  attached (`SCM_RIGHTS`): the snapshot pool and the subscriber's own control
+  region. See [Snapshots](#snapshots). A simulator serves up to 64 subscribers this
+  way; one beyond that isn't sent it, and asks for the state with
+  `SIM_CTL_GET_STATE` instead.
 
 The simulator never waits for a subscriber. It sends the latest vehicles, obstacles
 and drawings when the subscriber's socket has room, so a slow subscriber skips changes
@@ -156,8 +162,8 @@ The vehicles are in the order of the `SIM_VIEW_VEHICLES` with the same
 `roster_version`, which a subscriber always gets first. `flags` has
 `SIM_VIEW_PAUSED` for the simulation, and for each vehicle `SIM_VIEW_CONNECTED`
 while its flight controller is connected and `SIM_VIEW_WAITING` while it hasn't
-answered the current step. `multirotor-sim-viewer` asks once per frame and shows the
-latest answer, greying out vehicles without a flight controller.
+answered the current step. `multirotor-sim-viewer` uses snapshots instead when it
+has them.
 
 Any client can also ask for everything at once with `SIM_CTL_GET_SCENE` (header
 only), without subscribing. It is answered with `SIM_VIEW_SCENE`, carrying the
@@ -170,3 +176,44 @@ request's `header.id`: `sim_view_scene` (56 bytes: `roster_version`, `time`,
 about 150 KB, so receive it into a buffer that large. `multirotor-sim-ctl status`
 prints it. The simulation is waiting rather than running when it isn't paused and a
 vehicle has no flight controller connected, or is waiting for its answer.
+
+## Snapshots
+
+A subscriber reads the state of the simulation from **snapshots** in shared memory,
+which it asks for and leases, rather than asking for it over the socket. The
+simulator steps far more often than a viewer draws, so it only writes a snapshot
+after a step when a subscriber has asked for one, and one snapshot answers everyone
+who asked. A subscriber holds at most one snapshot at a time, and the pool has two
+buffers more than there are subscribers, so the simulator never waits for one.
+
+The **pool** is mapped read-only (`PROT_READ`, `MAP_SHARED`, `pool_size` bytes); it
+is sealed, so it can't be mapped writable or resized. It starts with a
+`sim_snapshot_pool` (16 bytes: `buffer_count`, `buffer_size`, `buffers_offset`,
+`latest`), followed at `buffers_offset` by `buffer_count` buffers of
+`buffer_size` bytes. Each buffer holds a `sim_snapshot` (56 bytes: `sequence`,
+`time`, `real_time_factor`, `roster_version`, `obstacles_version`, `flags`,
+`vehicle_count`, `obstacle_count`), followed by `vehicle_count`
+`sim_snapshot_vehicle` (112 bytes each: `position[3]`, `attitude[4]`,
+`rotor_speeds[12]`, `flags`) in the order of the `SIM_VIEW_VEHICLES` with the same
+`roster_version`, then `obstacle_count` `sim_snapshot_obstacle` (56 bytes each: the
+`position[3]` of the center of its base and its `attitude[4]`) in the order of the
+`SIM_VIEW_OBSTACLES` with the same version. `flags` are as in `SIM_VIEW_STATE`.
+
+The **control region** is the subscriber's own, mapped read-write (`control_size`
+bytes): a `sim_snapshot_control` (8 bytes: `lease`, `request`). `latest`, `lease`
+and `request` are accessed atomically, sequentially consistent, from both
+processes (C11 atomics, `__atomic` builtins or `std::atomic_ref`). To read the
+state, typically once per frame:
+
+1. **Ask**: store 1 in `request`. After its next step the simulator writes a
+   snapshot, makes it the latest and stores 0 again. It answers while paused or
+   waiting for a flight controller too, within a few milliseconds.
+2. **Lease** the latest: load `latest`, store it in `lease`, and load `latest`
+   again; if it changed, try again. `SIM_SNAPSHOT_NONE` means there is no snapshot
+   yet.
+3. **Read** the buffer, for as long as needed: the simulator doesn't write a buffer
+   that is leased or is the latest.
+4. **Release** it by storing `SIM_SNAPSHOT_NONE` in `lease`, or lease a newer one.
+
+Asking at the start of a frame and leasing the latest gives a snapshot at most a
+frame old, without waiting. When the subscriber disconnects, its lease is released.

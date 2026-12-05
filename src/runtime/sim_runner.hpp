@@ -168,6 +168,11 @@ class SimRunner {
   // Only before run() is first called.
   [[nodiscard]] TripleBuffer<Snapshot>& add_snapshot_reader();
 
+  // Called with every snapshot as it is published, on the simulation thread: after
+  // every step, after commands are applied, and every few milliseconds while paused
+  // or waiting. It must be quick. Only before run() is first called.
+  void add_snapshot_observer(std::function<void(const Snapshot&)> observer);
+
  private:
   struct Vehicle {
     std::unique_ptr<FlightController> controller;
@@ -210,6 +215,7 @@ class SimRunner {
   Snapshot next_snapshot_;  // Reused between steps to avoid allocating.
   TripleBuffer<Snapshot> snapshots_;
   std::vector<std::unique_ptr<TripleBuffer<Snapshot>>> other_readers_;
+  std::vector<std::function<void(const Snapshot&)>> observers_;
 };
 
 }  // namespace sim::runtime

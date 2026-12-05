@@ -1,6 +1,7 @@
 #include "ipc/sim_server.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
@@ -105,8 +106,11 @@ SimServer::SimServer(std::filesystem::path socket_path, runtime::SimRunner& runn
     : listener_{std::move(socket_path)},
       runner_{runner},
       snapshots_{runner.add_snapshot_reader()},
+      snapshot_pool_{std::make_shared<SnapshotPool>()},
       replies_{std::make_shared<ReplyQueue>()},
       thread_{[this](std::stop_token stop) { serve(stop); }} {
+  runner.add_snapshot_observer(
+      [pool = snapshot_pool_](const runtime::Snapshot& snapshot) { pool->publish(snapshot); });
   std::println("Accepting drawings and requests on {}", listener_.path().native());
 }
 
@@ -297,6 +301,13 @@ void SimServer::handle_request(Client& client, std::uint32_t type, std::span<con
     case SIM_CTL_SUBSCRIBE:
       if (expect_size(sizeof(sim_header))) {
         // Everything is news to a new subscriber.
+        if (!client.snapshot_slot) {
+          // Without a place, it asks for the state over the socket instead.
+          if (std::optional<SnapshotPool::Subscription> subscription = snapshot_pool_->subscribe()) {
+            client.snapshot_slot = subscription->slot;
+            client.snapshot_control = std::move(subscription->control);
+          }
+        }
         client.subscribed = true;
         client.roster_sent = false;
         client.obstacles_sent = false;
@@ -366,6 +377,23 @@ void SimServer::update(Client& client, const runtime::Snapshot& snapshot) {
   if (!client.subscribed || client.blocked || !client.fd) {
     return;
   }
+  if (client.snapshot_control) {
+    const sim_view_snapshots message{
+        .header = make_header(SIM_VIEW_SNAPSHOTS),
+        .pool_size = snapshot_pool_->pool_size(),
+        .control_size = SnapshotPool::control_size(),
+    };
+    const std::array fds{snapshot_pool_->pool_fd(), client.snapshot_control.get()};
+    if (send_with_fds(client.fd.get(), std::as_bytes(std::span{&message, 1}), fds) < 0) {
+      if (errno == EAGAIN) {
+        client.blocked = true;
+      } else {
+        disconnect(client);
+      }
+      return;
+    }
+    client.snapshot_control.reset();
+  }
   const runtime::Roster& roster = *snapshot.roster;
   if (!client.roster_sent || client.sent_roster_version != roster.version) {
     if (!send_to(client, encode_vehicles(roster))) {
@@ -414,6 +442,10 @@ bool SimServer::send_to(Client& client, std::span<const std::byte> message) {
 
 void SimServer::disconnect(Client& client) {
   client.fd.reset();
+  if (client.snapshot_slot) {
+    snapshot_pool_->unsubscribe(*client.snapshot_slot);
+    client.snapshot_slot.reset();
+  }
   const std::lock_guard lock{mutex_};
   remove_drawings_of(client);
 }

@@ -5,6 +5,7 @@
 #include <print>
 #include <stdexcept>
 #include <system_error>
+#include <utility>
 
 #include <sys/socket.h>
 
@@ -20,7 +21,13 @@ SimClient::SimClient(const std::filesystem::path& socket)
   send(to_bytes(make_header(SIM_CTL_SUBSCRIBE)));
 }
 
-void SimClient::request_state() { send(to_bytes(make_header(SIM_CTL_GET_STATE))); }
+void SimClient::request_state() {
+  if (snapshots_) {
+    snapshots_->request();
+  } else {
+    send(to_bytes(make_header(SIM_CTL_GET_STATE)));
+  }
+}
 
 void SimClient::set_paused(bool paused) {
   send(to_bytes(sim_ctl_pause{.header = make_header(SIM_CTL_PAUSE), .paused = paused, .reserved = 0}));
@@ -44,12 +51,17 @@ void SimClient::send(std::span<const std::byte> message) {
 }
 
 bool SimClient::receive() {
+  std::vector<UniqueFd> fds;
   while (true) {
-    const ssize_t length = ::recv(fd_.get(), buffer_.data(), buffer_.size(), MSG_DONTWAIT | MSG_TRUNC);
+    const ssize_t length = receive_with_fds(fd_.get(), buffer_, fds);
     if (length < 0 && errno == EINTR) {
       continue;
     }
     if (length < 0 && errno == EAGAIN) {
+      // A snapshot for vehicles that are already gone again is skipped.
+      if (snapshots_) {
+        [[maybe_unused]] const bool current = snapshots_->read_latest(roster_, snapshot_);
+      }
       return true;
     }
     if (length <= 0) {
@@ -60,14 +72,14 @@ bool SimClient::receive() {
       continue;
     }
     try {
-      handle_message(std::span{buffer_}.first(static_cast<std::size_t>(length)));
+      handle_message(std::span{buffer_}.first(static_cast<std::size_t>(length)), fds);
     } catch (const std::invalid_argument& error) {
       std::println(stderr, "warning: dropped {} from the simulator", error.what());
     }
   }
 }
 
-void SimClient::handle_message(std::span<const std::byte> message) {
+void SimClient::handle_message(std::span<const std::byte> message, std::vector<UniqueFd>& fds) {
   if (message.size() < sizeof(sim_header)) {
     throw std::invalid_argument{"a message too short for a header"};
   }
@@ -87,6 +99,20 @@ void SimClient::handle_message(std::span<const std::byte> message) {
     case SIM_VIEW_STATE: {
       // States for vehicles that are already gone again are skipped.
       [[maybe_unused]] const bool current = decode_state(message, roster_, snapshot_);
+      break;
+    }
+    case SIM_VIEW_SNAPSHOTS: {
+      if (message.size() != sizeof(sim_view_snapshots) || fds.size() != 2) {
+        throw std::invalid_argument{"a snapshot message without its pool and control region"};
+      }
+      const auto sizes = read_as<sim_view_snapshots>(message);
+      try {
+        snapshots_.emplace(std::move(fds[0]), static_cast<std::size_t>(sizes.pool_size), std::move(fds[1]),
+                           static_cast<std::size_t>(sizes.control_size));
+      } catch (const std::system_error& error) {
+        // Asks for the state over the socket instead.
+        std::println(stderr, "warning: could not map the simulator's snapshots: {}", error.what());
+      }
       break;
     }
     case SIM_VIZ_MARKER:

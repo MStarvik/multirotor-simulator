@@ -1,6 +1,11 @@
 #pragma once
 
+#include <cstddef>
 #include <filesystem>
+#include <span>
+#include <vector>
+
+#include <sys/types.h>
 #include <utility>
 
 namespace sim::ipc {
@@ -53,6 +58,16 @@ class ListeningSocket {
 // Connects to a SOCK_SEQPACKET UNIX socket. Throws std::system_error if nothing
 // listens there.
 [[nodiscard]] UniqueFd connect_to(const std::filesystem::path& path);
+
+// Sends one message with file descriptors attached (SCM_RIGHTS), without blocking.
+// Returns what sendmsg returns, with errno set on failure.
+ssize_t send_with_fds(int socket, std::span<const std::byte> message, std::span<const int> fds);
+
+// Receives one message without blocking, and the file descriptors attached to it,
+// at most max_received_fds; any more are closed. Returns what recvmsg returns
+// (with MSG_TRUNC, the message's whole length), with errno set on failure.
+inline constexpr std::size_t max_received_fds = 2;
+ssize_t receive_with_fds(int socket, std::span<std::byte> buffer, std::vector<UniqueFd>& fds);
 
 // Waits up to timeout_ms for fd to become readable. Returns poll's revents, or 0 on
 // timeout or interruption.

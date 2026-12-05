@@ -4,7 +4,8 @@ This is a plan, not a description of the simulator as it is. It records where th
 simulator is heading and why, so that each step can be built without reopening the
 decisions behind it. The [build order](#build-order) says what comes first; as each
 step lands, its part moves into the README and the protocol docs. The vehicle and
-scene files have landed, and are described in [files.md](files.md).
+scene files have landed, and are described in [files.md](files.md); so have the
+snapshots, described in [sim-protocol.md](sim-protocol.md#snapshots).
 
 ## Principles
 
@@ -227,8 +228,10 @@ Cameras that viewers show are not sensors: they stay the viewers' own.
    (vehicles and obstacles); the generator; `--scene`, replacing the simulator's
    vehicle options; spawning from XML. Viewers keep drawing vehicles from their
    rotors until assets exist.
-2. **Snapshots** for the vehicles and obstacles there are, replacing
-   `SIM_CTL_GET_STATE` in viewers.
+2. **Snapshots** (done) for the vehicles and obstacles there are, replacing
+   `SIM_CTL_GET_STATE` in viewers. Not yet: scene buffers (the vehicles and
+   obstacles still come over the socket, matched by version), reliable consumers
+   asking for simulated times, and viewers importing buffers into Vulkan.
 3. **Objects and assets**: one scene of objects, built-in assets, uploaded meshes,
    `<visual>`, viewers drawing assets.
 4. **Sensors**: the sensor interface, the IMU and barometer moved onto it, the

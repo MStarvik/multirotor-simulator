@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <span>
 #include <stop_token>
@@ -16,6 +17,7 @@
 #include <vector>
 
 #include "ipc/messages.hpp"
+#include "ipc/snapshot_pool.hpp"
 #include "ipc/unix_socket.hpp"
 #include "runtime/sim_runner.hpp"
 #include "runtime/triple_buffer.hpp"
@@ -54,6 +56,10 @@ class SimServer {
     bool obstacles_sent = false;
     std::uint64_t sent_obstacles_version = 0;
     std::set<std::uint32_t> changed_drawings{};
+    // Its place in the snapshot pool, if it has one, and its control region until
+    // that has been sent.
+    std::optional<std::size_t> snapshot_slot{};
+    UniqueFd snapshot_control{};
     bool blocked = false;  // Its socket was full; wait until it has room.
   };
   struct Reply;
@@ -82,6 +88,8 @@ class SimServer {
   ListeningSocket listener_;
   runtime::SimRunner& runner_;
   runtime::TripleBuffer<runtime::Snapshot>& snapshots_;
+  // Shared with the runner, which writes snapshots into it.
+  std::shared_ptr<SnapshotPool> snapshot_pool_;
   // Shared with the runner's completions, which may outlive the server.
   std::shared_ptr<ReplyQueue> replies_;
 

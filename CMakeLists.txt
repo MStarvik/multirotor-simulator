@@ -149,6 +149,7 @@ add_library(sim_ipc STATIC
   src/ipc/messages.cpp
   src/ipc/sim_client.cpp
   src/ipc/sitl_controller.cpp
+  src/ipc/snapshot_pool.cpp
   src/ipc/socket_directory.cpp
   src/ipc/unix_socket.cpp
   src/ipc/sim_server.cpp)
@@ -226,6 +227,9 @@ add_test(NAME physics COMMAND physics-test)
 add_executable(files-test tests/files_test.cpp)
 target_link_libraries(files-test PRIVATE sim_build_options sim_files)
 add_test(NAME files COMMAND files-test ${CMAKE_CURRENT_BINARY_DIR}/files-test-data)
+add_executable(snapshot-test tests/snapshot_test.cpp)
+target_link_libraries(snapshot-test PRIVATE sim_build_options sim_ipc)
+add_test(NAME snapshots COMMAND snapshot-test)
 add_executable(sim-server-test tests/sim_server_test.cpp)
 target_link_libraries(sim-server-test PRIVATE sim_build_options sim_files sim_ipc)
 add_test(NAME sim-server COMMAND sim-server-test ${test_sockets}/sim-server)

@@ -89,6 +89,56 @@ UniqueFd connect_to(const std::filesystem::path& path) {
   return fd;
 }
 
+ssize_t send_with_fds(int socket, std::span<const std::byte> message, std::span<const int> fds) {
+  iovec data{.iov_base = const_cast<std::byte*>(message.data()), .iov_len = message.size()};
+  std::vector<std::byte> control(CMSG_SPACE(fds.size_bytes()));
+  msghdr header{};
+  header.msg_iov = &data;
+  header.msg_iovlen = 1;
+  if (!fds.empty()) {
+    header.msg_control = control.data();
+    header.msg_controllen = control.size();
+    cmsghdr* rights = CMSG_FIRSTHDR(&header);
+    rights->cmsg_level = SOL_SOCKET;
+    rights->cmsg_type = SCM_RIGHTS;
+    rights->cmsg_len = CMSG_LEN(fds.size_bytes());
+    std::memcpy(CMSG_DATA(rights), fds.data(), fds.size_bytes());
+  }
+  return ::sendmsg(socket, &header, MSG_DONTWAIT | MSG_NOSIGNAL);
+}
+
+ssize_t receive_with_fds(int socket, std::span<std::byte> buffer, std::vector<UniqueFd>& fds) {
+  fds.clear();
+  iovec data{.iov_base = buffer.data(), .iov_len = buffer.size()};
+  // Room for more than expected, so that extra ones are received, and closed, rather
+  // than left behind.
+  alignas(cmsghdr) std::byte control[CMSG_SPACE(8 * sizeof(int))];
+  msghdr header{};
+  header.msg_iov = &data;
+  header.msg_iovlen = 1;
+  header.msg_control = control;
+  header.msg_controllen = sizeof control;
+  const ssize_t length = ::recvmsg(socket, &header, MSG_DONTWAIT | MSG_TRUNC | MSG_CMSG_CLOEXEC);
+  if (length < 0) {
+    return length;
+  }
+  for (cmsghdr* message = CMSG_FIRSTHDR(&header); message != nullptr; message = CMSG_NXTHDR(&header, message)) {
+    if (message->cmsg_level != SOL_SOCKET || message->cmsg_type != SCM_RIGHTS) {
+      continue;
+    }
+    const std::size_t count = (message->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+    for (std::size_t i = 0; i < count; ++i) {
+      int fd = -1;
+      std::memcpy(&fd, CMSG_DATA(message) + i * sizeof(int), sizeof fd);
+      UniqueFd owned{fd};
+      if (fds.size() < max_received_fds) {
+        fds.push_back(std::move(owned));
+      }
+    }
+  }
+  return length;
+}
+
 short wait_readable(int fd, int timeout_ms) {
   pollfd entry{.fd = fd, .events = POLLIN, .revents = 0};
   return ::poll(&entry, 1, timeout_ms) > 0 ? entry.revents : 0;

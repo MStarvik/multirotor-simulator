@@ -99,6 +99,10 @@ TripleBuffer<Snapshot>& SimRunner::add_snapshot_reader() {
   return reader;
 }
 
+void SimRunner::add_snapshot_observer(std::function<void(const Snapshot&)> observer) {
+  observers_.push_back(std::move(observer));
+}
+
 void SimRunner::push(Command command, Completion done) {
   const std::lock_guard lock{commands_mutex_};
   pending_commands_.emplace_back(std::move(command), std::move(done));
@@ -351,6 +355,9 @@ void SimRunner::publish() {
   snapshots_.publish(next_snapshot_);
   for (const auto& reader : other_readers_) {
     reader->publish(next_snapshot_);
+  }
+  for (const auto& observer : observers_) {
+    observer(next_snapshot_);
   }
 }
 
