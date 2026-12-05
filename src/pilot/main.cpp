@@ -61,13 +61,11 @@ constexpr std::array angle_demo_script{
     ScriptStep{.start = 7.0, .input = {}},
 };
 
-// Rate mode: arm with the throttle down, climb, coast, roll right through a full
-// turn with the throttle low, catch the fall, hover. Full stick rolls a turn a
-// second with the default gains. Nothing levels it or holds its altitude, so the
-// hover drifts.
+// Rate mode: climb, coast, roll right through a full turn with the throttle low,
+// catch the fall, hover. Full stick rolls a turn a second with the default gains.
+// Nothing levels it or holds its altitude, so the hover drifts.
 constexpr std::array rate_demo_script{
-    ScriptStep{.start = 0.0, .input = {.throttle = -1.0}},
-    ScriptStep{.start = 0.1, .input = {.throttle = 0.3}},
+    ScriptStep{.start = 0.0, .input = {.throttle = 0.3}},
     ScriptStep{.start = 2.0, .input = {}},
     ScriptStep{.start = 2.5, .input = {.roll = 1.0, .throttle = -0.5}},
     ScriptStep{.start = 3.5, .input = {.throttle = 0.6}},
@@ -93,7 +91,11 @@ struct Vehicle {
   ipc::UniqueFd fd;  // Closed once the simulator has closed it.
   std::unique_ptr<control::AttitudeController> controller;
   std::uint64_t step_ns = 0;
-  bool armed = false;  // As last said.
+  // Rate mode: whether the motors may run. It disarms on connecting and on a reset,
+  // and what arms it depends on the input: the first key, or the joystick's throttle
+  // idle. The demo flies armed. Angle mode instead keeps the motors off on the
+  // ground until the throttle is above center.
+  bool armed = false;
 };
 
 Vec3 to_vec3(const double (&v)[3]) { return {v[0], v[1], v[2]}; }
@@ -144,7 +146,7 @@ void connect(Vehicle& vehicle, runtime::FlightMode mode) {
   vehicle.controller = std::make_unique<control::AttitudeController>(to_model(hello), mode);
   vehicle.step_ns = hello.step_ns;
   std::println("Vehicle {}: connected{}", vehicle.name,
-               mode == runtime::FlightMode::rate ? "; lower the throttle to arm" : "");
+               mode == runtime::FlightMode::rate ? "; press a key or lower the joystick's throttle to arm" : "");
 }
 
 // With several vehicles, each line starts with the vehicle's name, padded to
@@ -187,18 +189,28 @@ bool fly(Vehicle& vehicle, const sim_sitl_sensors& sensors, const runtime::Optio
     return false;
   }
 
+  const bool was_armed = vehicle.armed;
   if ((sensors.flags & SIM_SITL_RESET) != 0) {
     vehicle.controller->reset();
+    vehicle.armed = false;
   }
   if (options.demo) {
     vehicle.controller->set_pilot_input(demo_input(options.flight_mode, time));
+    vehicle.armed = true;
   } else if (joystick) {
     vehicle.controller->set_pilot_input(*joystick);
+    vehicle.armed = vehicle.armed || joystick->throttle <= pilot::idle_throttle;
   } else {
-    vehicle.controller->set_pilot_input({.roll = sensors.pilot[0], .pitch = sensors.pilot[1],
-                                         .yaw = sensors.pilot[2], .throttle = sensors.pilot[3]});
+    const runtime::PilotInput keys{.roll = sensors.pilot[0], .pitch = sensors.pilot[1], .yaw = sensors.pilot[2],
+                                   .throttle = sensors.pilot[3]};
+    vehicle.controller->set_pilot_input(keys);
+    vehicle.armed = vehicle.armed || keys != runtime::PilotInput{};
   }
-  const MotorCommands commands = vehicle.controller
+  if (options.flight_mode == runtime::FlightMode::rate && !options.demo && vehicle.armed != was_armed) {
+    std::println("Vehicle {}: {}", vehicle.name,
+                 vehicle.armed ? "armed" : "disarmed; press a key or lower the joystick's throttle to arm");
+  }
+  MotorCommands commands = vehicle.controller
                                      ->update({
                                          .step = sensors.time_ns / vehicle.step_ns,
                                          .time = time,
@@ -207,11 +219,8 @@ bool fly(Vehicle& vehicle, const sim_sitl_sensors& sensors, const runtime::Optio
                                          .truth = truth,
                                      })
                                      .value_or(MotorCommands{});
-  if (const bool armed = vehicle.controller->armed(); armed != vehicle.armed) {
-    vehicle.armed = armed;
-    if (options.flight_mode == runtime::FlightMode::rate) {
-      std::println("Vehicle {}: {}", vehicle.name, armed ? "armed" : "disarmed; lower the throttle to arm");
-    }
+  if (options.flight_mode == runtime::FlightMode::rate && !vehicle.armed) {
+    commands = {};
   }
 
   sim_sitl_actuators actuators{};

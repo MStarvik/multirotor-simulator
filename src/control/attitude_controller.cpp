@@ -7,9 +7,6 @@
 namespace sim::control {
 namespace {
 
-// The throttle at or below which rate mode arms, as when all the way down.
-constexpr double arming_throttle = -0.95;
-
 // Stick position in [-1, 1] to a fraction of the full-stick rate, with `expo` of it
 // cubic.
 double apply_expo(double stick, double expo) { return (1.0 - expo) * stick + expo * stick * stick * stick; }
@@ -23,13 +20,11 @@ AttitudeController::AttitudeController(const MultirotorModel& model, runtime::Fl
       max_thrust_{static_cast<double>(model.rotors.size()) * model.propulsion.thrust_coefficient *
                   model.propulsion.max_rotor_speed * model.propulsion.max_rotor_speed},
       mode_{mode},
-      gains_{gains},
-      armed_{mode != runtime::FlightMode::rate} {}
+      gains_{gains} {}
 
 void AttitudeController::reset() {
   pilot_ = {};
   yaw_setpoint_ = 0.0;
-  armed_ = mode_ != runtime::FlightMode::rate;
 }
 
 std::optional<MotorCommands> AttitudeController::update(const runtime::ControllerInput& input) {
@@ -48,10 +43,6 @@ std::optional<MotorCommands> AttitudeController::update(const runtime::Controlle
       rate_setpoint = angle_mode_rates(state, input.step_size);
       break;
     case runtime::FlightMode::rate:
-      armed_ = armed_ || pilot_.throttle <= arming_throttle;
-      if (!armed_) {
-        return MotorCommands{};
-      }
       thrust = rate_mode_thrust();
       rate_setpoint = rate_mode_rates();
       break;

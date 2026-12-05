@@ -23,10 +23,6 @@ namespace {
 // to start from 0.
 constexpr double dead_band = 0.03;
 
-// The throttle the stick must be at or below, as when all the way down, before the
-// joystick flies.
-constexpr double idle_throttle = -0.95;
-
 constexpr auto look_interval = std::chrono::seconds{1};
 
 // The first joystick under /dev/input/by-id.

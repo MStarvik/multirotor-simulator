@@ -121,12 +121,13 @@ With `--mode rate`, for acro, the roll, pitch and yaw sticks, or keys, set how
 fast the vehicle turns about its own axes, up to a full turn a second in roll and
 pitch, and centered they hold its attitude rather than level it. The throttle
 sets the thrust: centered, the thrust that hovers when level; all the way down,
-none. Nothing holds the altitude, so the throttle has to. The motors stay off
-until the throttle has been all the way down, which arms them, as with the **S**
-key or a transmitter's throttle at rest; from then on they run wherever the
-vehicle is, as in a real acro flight controller, until a reset disarms them. In
-angle mode, instead, the motors stay off on the ground until the throttle is above
-center.
+none. Nothing holds the altitude, so the throttle has to. The motors run wherever
+the vehicle is once it is armed, as in a real acro flight controller. It starts
+disarmed, with the motors off, and a reset disarms it again. What arms it depends
+on the input: with the keys, the first key pressed, after which released keys hold
+the thrust that hovers; with a joystick, its throttle all the way down, as it
+takes over. In angle mode, instead, the motors stay off on the ground until the
+throttle is above center.
 
 `multirotor-sim` runs until interrupted, for `--duration` simulated seconds, or
 with `--viewer` until the viewer is closed. `multirotor-sim-viewer` attaches to the
