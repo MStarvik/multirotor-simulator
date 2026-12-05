@@ -32,12 +32,9 @@ struct AttitudeControllerGains {
 // In rate (acro) mode, they set the roll, pitch and yaw rates, and the throttle the
 // collective thrust: centered, the thrust that hovers when level; all the way down,
 // none; all the way up, all of it. Nothing levels the vehicle or holds its
-// altitude. It starts disarmed, with the motors off, and arms once the throttle is
-// all the way down, as a real flight controller would with a stick at rest, so that
-// the motors don't start at the hover thrust of a throttle resting at center. It
-// doesn't know whether the vehicle is on the ground: armed, the motors run wherever
-// it is, even with the throttle all the way down, so that the rates still steer.
-// A reset disarms it.
+// altitude. It doesn't ask whether the vehicle is on the ground: the motors run
+// wherever it is, even with the throttle all the way down, so that the rates still
+// steer.
 class AttitudeController final : public runtime::FlightController {
  public:
   explicit AttitudeController(const MultirotorModel& model, runtime::FlightMode mode = runtime::FlightMode::angle,
@@ -46,9 +43,6 @@ class AttitudeController final : public runtime::FlightController {
   void reset() override;
   void set_pilot_input(const runtime::PilotInput& input) override { pilot_ = input; }
   [[nodiscard]] std::optional<MotorCommands> update(const runtime::ControllerInput& input) override;
-
-  // Whether the motors may run: always in angle mode.
-  [[nodiscard]] bool armed() const { return armed_; }
 
  private:
   // The collective thrust, N, and body rates, rad/s, the sticks ask for.
@@ -64,7 +58,6 @@ class AttitudeController final : public runtime::FlightController {
   AttitudeControllerGains gains_;
   runtime::PilotInput pilot_;
   double yaw_setpoint_ = 0.0;
-  bool armed_;
 };
 
 }  // namespace sim::control

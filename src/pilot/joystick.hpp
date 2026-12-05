@@ -13,6 +13,9 @@
 
 namespace sim::pilot {
 
+// The throttle the stick is at or below when idle, as when all the way down.
+inline constexpr double idle_throttle = -0.95;
+
 // Sticks from a joystick, such as an RC transmitter in USB joystick mode, read through
 // its Linux evdev device. The transmitter sends its channels as the device's
 // absolute axes in order (X, Y, Z, RX, ...), and the channel order says which stick
